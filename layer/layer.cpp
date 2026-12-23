@@ -1,6 +1,6 @@
-// Vulkan layer that applies the settings to a game: low latency, frame limit,
-// V-Sync and anisotropic filtering. Also covers DirectX games, because DXVK and
-// VKD3D-Proton translate them to Vulkan.
+// Vulkan layer that applies the settings to a game: low latency, frame limits,
+// V-Sync, texture filtering and transparency antialiasing. Also covers DirectX
+// games, because DXVK and VKD3D-Proton translate them to Vulkan.
 //
 // Low latency has two ways:
 //  - Reflex (Ultra): the driver decides how long the game waits before it starts
@@ -12,11 +12,24 @@
 //    the GPU has finished it. So no more than one frame is on its way.
 
 #include "config.h"
-#include "session.h"
+#include "focus.h"
 #include "sampler.h"
+#include "session.h"
+#include "transparency.h"
 
 #include <vulkan/vk_layer.h>
 #include <vulkan/vulkan.h>
+
+// The headers for windows only need the names of these types
+using Display = struct _XDisplay;
+using Window = unsigned long;
+using VisualID = unsigned long;
+struct xcb_connection_t;
+using xcb_window_t = uint32_t;
+using xcb_visualid_t = uint32_t;
+#include <vulkan/vulkan_wayland.h>
+#include <vulkan/vulkan_xcb.h>
+#include <vulkan/vulkan_xlib.h>
 
 #include <algorithm>
 #include <atomic>
@@ -32,6 +45,7 @@
 #include <ctime>
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #define LAYER_EXPORT extern "C" __attribute__((visibility("default")))
@@ -196,6 +210,15 @@ Session &session()
 // ---------------------------------------------------------------------------
 // Dispatch
 
+// Where a game shows its picture. How to find out about the focus is decided when
+// it is needed for the first time.
+struct Surface {
+    uint32_t window = 0;           // X11
+    wl_display *display = nullptr; // Wayland
+    bool tried = false;
+    std::unique_ptr<Focus> focus;
+};
+
 struct Instance {
     VkInstance handle;
     uint32_t apiVersion;
@@ -205,10 +228,19 @@ struct Instance {
     PFN_vkEnumerateDeviceExtensionProperties enumerateExtensions;
     PFN_vkGetPhysicalDeviceFeatures2 getFeatures2;
     PFN_vkGetPhysicalDeviceSurfacePresentModesKHR getPresentModes;
+    PFN_vkGetPhysicalDeviceFeatures getFeatures;
+    PFN_vkCreateXcbSurfaceKHR createXcbSurface;
+    PFN_vkCreateXlibSurfaceKHR createXlibSurface;
+    PFN_vkCreateWaylandSurfaceKHR createWaylandSurface;
+    PFN_vkDestroySurfaceKHR destroySurface;
+
+    std::mutex mutex;
+    std::unordered_map<VkSurfaceKHR, Surface> surfaces;
 };
 
 struct Swapchain {
     VkExtent2D size {};
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
     bool forceMode = false;
     VkPresentModeKHR mode {};  // that the frames are presented with
     // Reflex
@@ -230,6 +262,8 @@ struct Swapchain {
     std::vector<bool> fenceUsed;
     size_t fenceIndex = 0;
     // frame limit
+    int fpsLimit = 0; // the one that applies now
+    int deadlineFps = 0;
     uint64_t deadline = 0;
     uint64_t frames = 0;
 };
@@ -243,6 +277,7 @@ struct Device {
     bool anisotropy = false;
     float maxAnisotropy = 1;
     float maxLodBias = 0;
+    bool sampleShading = false; // for transparency antialiasing
 
     PFN_vkGetDeviceProcAddr getProcAddr;
     PFN_vkDestroyDevice destroy;
@@ -253,6 +288,9 @@ struct Device {
     PFN_vkQueueSubmit2 queueSubmit2;
     PFN_vkQueueSubmit2 queueSubmit2KHR;
     PFN_vkCreateSampler createSampler;
+    PFN_vkCreateShaderModule createShaderModule;
+    PFN_vkDestroyShaderModule destroyShaderModule;
+    PFN_vkCreateGraphicsPipelines createGraphicsPipelines;
     PFN_vkCreateFence createFence;
     PFN_vkDestroyFence destroyFence;
     PFN_vkWaitForFences waitForFences;
@@ -268,6 +306,7 @@ struct Device {
 
     std::shared_mutex mutex;
     std::unordered_map<VkSwapchainKHR, std::unique_ptr<Swapchain>> swapchains;
+    std::unordered_set<VkShaderModule> discarding; // shaders that throw away pixels
 
     Swapchain *find(VkSwapchainKHR swapchain)
     {
@@ -369,6 +408,11 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateInstance(const VkInstanceCreateInfo *info,
     load(instance->getFeatures2, "vkGetPhysicalDeviceFeatures2",
          "vkGetPhysicalDeviceFeatures2KHR");
     load(instance->getPresentModes, "vkGetPhysicalDeviceSurfacePresentModesKHR");
+    load(instance->getFeatures, "vkGetPhysicalDeviceFeatures");
+    load(instance->createXcbSurface, "vkCreateXcbSurfaceKHR");
+    load(instance->createXlibSurface, "vkCreateXlibSurfaceKHR");
+    load(instance->createWaylandSurface, "vkCreateWaylandSurfaceKHR");
+    load(instance->destroySurface, "vkDestroySurfaceKHR");
 
     std::unique_lock lock(g_mutex);
     g_instances[key(*out)] = std::move(instance);
@@ -389,7 +433,91 @@ VKAPI_ATTR void VKAPI_CALL DestroyInstance(VkInstance handle,
         instance = std::move(it->second);
         g_instances.erase(it);
     }
+    // The game forgot these. The connection they use may be closed by now.
+    for (auto &[surface, state] : instance->surfaces)
+        (void)state.focus.release();
     instance->destroy(handle, allocator);
+}
+
+// ---------------------------------------------------------------------------
+// Windows: which one belongs to a surface
+
+void remember(Instance *instance, VkSurfaceKHR handle, uint32_t window, wl_display *display)
+{
+    std::lock_guard lock(instance->mutex);
+    Surface &surface = instance->surfaces[handle];
+    surface = {};
+    surface.window = window;
+    surface.display = display;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL CreateXcbSurfaceKHR(VkInstance handle,
+                                                   const VkXcbSurfaceCreateInfoKHR *info,
+                                                   const VkAllocationCallbacks *allocator,
+                                                   VkSurfaceKHR *out)
+{
+    Instance *instance = findInstance(handle);
+    const VkResult result = instance->createXcbSurface(handle, info, allocator, out);
+    if (result == VK_SUCCESS)
+        remember(instance, *out, info->window, nullptr);
+    return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL CreateXlibSurfaceKHR(VkInstance handle,
+                                                    const VkXlibSurfaceCreateInfoKHR *info,
+                                                    const VkAllocationCallbacks *allocator,
+                                                    VkSurfaceKHR *out)
+{
+    Instance *instance = findInstance(handle);
+    const VkResult result = instance->createXlibSurface(handle, info, allocator, out);
+    if (result == VK_SUCCESS)
+        remember(instance, *out, uint32_t(info->window), nullptr);
+    return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL CreateWaylandSurfaceKHR(VkInstance handle,
+                                                       const VkWaylandSurfaceCreateInfoKHR *info,
+                                                       const VkAllocationCallbacks *allocator,
+                                                       VkSurfaceKHR *out)
+{
+    Instance *instance = findInstance(handle);
+    const VkResult result = instance->createWaylandSurface(handle, info, allocator, out);
+    if (result == VK_SUCCESS)
+        remember(instance, *out, 0, info->display);
+    return result;
+}
+
+VKAPI_ATTR void VKAPI_CALL DestroySurfaceKHR(VkInstance handle, VkSurfaceKHR surface,
+                                             const VkAllocationCallbacks *allocator)
+{
+    Instance *instance = findInstance(handle);
+    {
+        std::lock_guard lock(instance->mutex);
+        instance->surfaces.erase(surface);
+    }
+    instance->destroySurface(handle, surface, allocator);
+}
+
+// The limit for the next frame
+int currentLimit(Instance *instance, VkSurfaceKHR handle, const Settings &config)
+{
+    std::lock_guard lock(instance->mutex);
+    const auto it = instance->surfaces.find(handle);
+    if (it == instance->surfaces.end())
+        return config.fpsLimit;
+    Surface &surface = it->second;
+    if (!config.backgroundFps) {
+        surface.focus.reset();
+        surface.tried = false;
+        return config.fpsLimit;
+    }
+    if (!surface.tried) {
+        surface.tried = true;
+        surface.focus = surface.display ? Focus::wayland(surface.display) : Focus::x11(surface.window);
+    }
+    if (!surface.focus || surface.focus->focused())
+        return config.fpsLimit;
+    return config.fpsLimit ? std::min(config.fpsLimit, config.backgroundFps) : config.backgroundFps;
 }
 
 // ---------------------------------------------------------------------------
@@ -411,7 +539,12 @@ public:
     bool prepare(Instance *instance, VkPhysicalDevice physical, VkDeviceCreateInfo &info,
                  bool wantReflex)
     {
-        if (!instance->getFeatures2)
+        // The extensions build on this one. A program without it shows no frames.
+        const auto *const names = info.ppEnabledExtensionNames;
+        if (!instance->getFeatures2
+            || std::none_of(names, names + info.enabledExtensionCount, [](const char *name) {
+                   return strcmp(name, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0;
+               }))
             return false;
         uint32_t count = 0;
         instance->enumerateExtensions(physical, nullptr, &count, nullptr);
@@ -514,10 +647,27 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physical,
         reinterpret_cast<PFN_vkCreateDevice>(gipa(instance->handle, "vkCreateDevice"));
 
     const Settings config = settings().get();
+    const auto *const features2 = findInChain<VkPhysicalDeviceFeatures2>(
+        info->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2);
+    const VkPhysicalDeviceFeatures *const features = features2 ? &features2->features
+                                                               : info->pEnabledFeatures;
+    VkPhysicalDeviceFeatures supported {};
+    instance->getFeatures(physical, &supported);
+    const bool sampleShading = config.active && config.transparencyAA && supported.sampleRateShading;
+    VkDeviceCreateInfo base = *info;
+    VkPhysicalDeviceFeatures ownFeatures = features ? *features : VkPhysicalDeviceFeatures {};
+    Override<VkBool32> sampleFeature;
+    if (sampleShading && features2) {
+        sampleFeature.set(const_cast<VkBool32 &>(features2->features.sampleRateShading), VK_TRUE);
+    } else if (sampleShading) {
+        ownFeatures.sampleRateShading = VK_TRUE;
+        base.pEnabledFeatures = &ownFeatures;
+    }
+
     bool reflex = false, presentWait = false;
     VkResult result = VK_ERROR_INITIALIZATION_FAILED;
     if (config.active && (config.lowLatency != LowLatency::Off || config.wantsBoost())) {
-        VkDeviceCreateInfo extended = *info;
+        VkDeviceCreateInfo extended = base;
         DeviceRequest request;
         if (request.prepare(instance, physical, extended, wantsReflex(config) || config.wantsBoost())) {
             link->u.pLayerInfo = layerInfo->pNext;
@@ -530,7 +680,7 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physical,
     }
     if (result != VK_SUCCESS) {
         link->u.pLayerInfo = layerInfo->pNext;
-        result = create(physical, info, allocator, out);
+        result = create(physical, &base, allocator, out);
     }
     if (result != VK_SUCCESS)
         return result;
@@ -553,6 +703,9 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physical,
     load(device->queueSubmit2, "vkQueueSubmit2");
     load(device->queueSubmit2KHR, "vkQueueSubmit2KHR");
     load(device->createSampler, "vkCreateSampler");
+    load(device->createShaderModule, "vkCreateShaderModule");
+    load(device->destroyShaderModule, "vkDestroyShaderModule");
+    load(device->createGraphicsPipelines, "vkCreateGraphicsPipelines");
     load(device->createFence, "vkCreateFence");
     load(device->destroyFence, "vkDestroyFence");
     load(device->waitForFences, "vkWaitForFences");
@@ -573,10 +726,7 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physical,
                          && device->setMarker;
     }
 
-    const VkPhysicalDeviceFeatures *features = info->pEnabledFeatures;
-    if (const auto *f2 = findInChain<VkPhysicalDeviceFeatures2>(
-            info->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2))
-        features = &f2->features;
+    device->sampleShading = sampleShading;
     device->anisotropy = features && features->samplerAnisotropy;
     VkPhysicalDeviceProperties properties;
     instance->getProperties(physical, &properties);
@@ -655,7 +805,9 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateSwapchainKHR(VkDevice handle,
     const Settings config = settings().get();
     auto swapchain = std::make_unique<Swapchain>();
     swapchain->size = info->imageExtent;
+    swapchain->surface = info->surface;
     swapchain->mode = info->presentMode;
+    swapchain->fpsLimit = config.active ? config.fpsLimit : 0;
 
     VkSwapchainCreateInfoKHR changed = *info;
     Override<uint32_t> modeCount;
@@ -827,6 +979,10 @@ void limitFrameRate(Swapchain &s, int fps)
         s.deadline = 0;
         return;
     }
+    if (s.deadlineFps != fps) {
+        s.deadlineFps = fps; // back from the background, don't wait for the old one
+        s.deadline = 0;
+    }
     constexpr uint64_t kSpinNs = 150'000; // the end of a sleep is not that exact
     const uint64_t interval = kNsPerSec / uint64_t(fps);
     uint64_t now = nowNs();
@@ -870,13 +1026,15 @@ VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPresentInf
             s->mode = modes[0];
     }
 
+    const int fpsLimit = currentLimit(device->instance, s->surface, config);
+    s->fpsLimit = fpsLimit;
     const bool reflexWanted = wantsReflex(config) && s->reflex;
     const bool boost = config.wantsBoost();
     const bool drive = reflexWanted && !s->gameReflex && info->swapchainCount == 1;
     // NV_low_latency2 permits a power hint independently of lowLatencyMode.
     if (s->reflex && (reflexWanted || s->reflexOn || boost || s->boost))
         updateSleepMode(device, handle, *s, reflexWanted, boost,
-                        reflexWanted ? config.fpsLimit : 0);
+                        reflexWanted ? fpsLimit : 0);
 
     const bool limit = !reflexWanted && config.lowLatency != LowLatency::Off;
     const uint64_t previousId = s->presentId;
@@ -931,9 +1089,9 @@ VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPresentInf
         mode = kModeQueue;
     }
     if (!reflexWanted)
-        limitFrameRate(*s, config.fpsLimit);
+        limitFrameRate(*s, fpsLimit);
 
-    session().present(mode, config.fpsLimit, s->size);
+    session().present(mode, fpsLimit, s->size);
     return result;
 }
 
@@ -997,12 +1155,12 @@ VKAPI_ATTR VkResult VKAPI_CALL SetLatencySleepModeNV(VkDevice handle, VkSwapchai
         return device->setSleepMode(handle, swapchain, &changed);
     }
     changed.lowLatencyMode = VK_TRUE;
-    if (config.fpsLimit)
+    if (s->fpsLimit)
         changed.minimumIntervalUs =
-            std::max(info->minimumIntervalUs, uint32_t(1'000'000 / config.fpsLimit));
+            std::max(info->minimumIntervalUs, uint32_t(1'000'000 / s->fpsLimit));
     s->reflexOn = true;
     s->boost = config.wantsBoost();
-    s->intervalFps = config.fpsLimit;
+    s->intervalFps = s->fpsLimit;
     return device->setSleepMode(handle, swapchain, &changed);
 }
 
@@ -1037,6 +1195,73 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateSampler(VkDevice handle, const VkSamplerCre
 }
 
 // ---------------------------------------------------------------------------
+// Transparency antialiasing
+
+VKAPI_ATTR VkResult VKAPI_CALL CreateShaderModule(VkDevice handle,
+                                                  const VkShaderModuleCreateInfo *info,
+                                                  const VkAllocationCallbacks *allocator,
+                                                  VkShaderModule *out)
+{
+    Device *device = findDevice(handle);
+    const VkResult result = device->createShaderModule(handle, info, allocator, out);
+    if (result == VK_SUCCESS && device->sampleShading && discardsPixels(info->pCode, info->codeSize)) {
+        std::unique_lock lock(device->mutex);
+        device->discarding.insert(*out);
+    }
+    return result;
+}
+
+VKAPI_ATTR void VKAPI_CALL DestroyShaderModule(VkDevice handle, VkShaderModule shader,
+                                               const VkAllocationCallbacks *allocator)
+{
+    Device *device = findDevice(handle);
+    if (device->sampleShading) {
+        std::unique_lock lock(device->mutex);
+        device->discarding.erase(shader);
+    }
+    device->destroyShaderModule(handle, shader, allocator);
+}
+
+bool usesDiscard(Device *device, const VkGraphicsPipelineCreateInfo &info)
+{
+    for (uint32_t i = 0; i < info.stageCount; ++i) {
+        const VkPipelineShaderStageCreateInfo &stage = info.pStages[i];
+        if (stage.stage != VK_SHADER_STAGE_FRAGMENT_BIT)
+            continue;
+        if (stage.module) {
+            std::shared_lock lock(device->mutex);
+            return device->discarding.count(stage.module);
+        }
+        const auto *code = findInChain<VkShaderModuleCreateInfo>(
+            stage.pNext, VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
+        return code && discardsPixels(code->pCode, code->codeSize);
+    }
+    return false;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice handle, VkPipelineCache cache,
+                                                       uint32_t count,
+                                                       const VkGraphicsPipelineCreateInfo *infos,
+                                                       const VkAllocationCallbacks *allocator,
+                                                       VkPipeline *out)
+{
+    Device *device = findDevice(handle);
+    const Settings config = settings().get();
+    if (!device->sampleShading || !config.active || !config.transparencyAA)
+        return device->createGraphicsPipelines(handle, cache, count, infos, allocator, out);
+
+    std::vector<VkGraphicsPipelineCreateInfo> changed(infos, infos + count);
+    std::vector<VkPipelineMultisampleStateCreateInfo> states(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!usesMultisampling(infos[i]) || !usesDiscard(device, infos[i]))
+            continue;
+        states[i] = supersampled(*infos[i].pMultisampleState, config.transparencyAA);
+        changed[i].pMultisampleState = &states[i];
+    }
+    return device->createGraphicsPipelines(handle, cache, count, changed.data(), allocator, out);
+}
+
+// ---------------------------------------------------------------------------
 // Entry points
 
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice handle, const char *name);
@@ -1051,11 +1276,17 @@ struct Hook {
 const Hook kInstanceHooks[] = {
     HOOK(CreateInstance), HOOK(DestroyInstance), HOOK(CreateDevice), HOOK(GetInstanceProcAddr),
 };
+// Only there if the game uses the extension
+const Hook kSurfaceHooks[] = {
+    HOOK(CreateXcbSurfaceKHR), HOOK(CreateXlibSurfaceKHR), HOOK(CreateWaylandSurfaceKHR),
+    HOOK(DestroySurfaceKHR),
+};
 const Hook kDeviceHooks[] = {
     HOOK(GetDeviceProcAddr), HOOK(DestroyDevice), HOOK(CreateSwapchainKHR),
     HOOK(DestroySwapchainKHR), HOOK(QueuePresentKHR), HOOK(QueueSubmit), HOOK(QueueSubmit2),
     HOOK(QueueSubmit2KHR), HOOK(CreateSampler), HOOK(SetLatencySleepModeNV), HOOK(LatencySleepNV),
-    HOOK(SetLatencyMarkerNV),
+    HOOK(SetLatencyMarkerNV), HOOK(CreateShaderModule), HOOK(DestroyShaderModule),
+    HOOK(CreateGraphicsPipelines),
 };
 #undef HOOK
 
@@ -1099,6 +1330,8 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetInstanceProcAddr(VkInstance handle, 
     const PFN_vkVoidFunction next = instance->getProcAddr(handle, name);
     if (next && !strstr(name, "Latency")) {
         if (const auto hook = findHook(kDeviceHooks, name))
+            return hook;
+        if (const auto hook = findHook(kSurfaceHooks, name))
             return hook;
     }
     return next;

@@ -34,12 +34,6 @@ struct Entry {
                {"reason", ""}, {"globalOnly", false}, {"launch", false},
                {"session", false}};
     }
-    Entry &readOnly()
-    {
-        map["type"] = "reference";
-        map["available"] = false;
-        return *this;
-    }
     Entry &choice(const QVariantList &options)
     {
         map["type"] = "choice";
@@ -63,10 +57,12 @@ struct Entry {
     // ... or from the session, if no other program cares about it
     Entry &session() { map["session"] = true; return *this; }
     Entry &globalOnly() { map["globalOnly"] = true; return *this; }
-    Entry &unless(bool available, const QString &reason)
+    // Or else the reason, and a few words of it for the table
+    Entry &unless(bool available, const QString &reason, const QString &hint)
     {
         map["available"] = available;
         map["reason"] = available ? QString() : reason;
+        map["hint"] = hint;
         return *this;
     }
 };
@@ -74,6 +70,24 @@ struct Entry {
 QVariantList onOff(const QString &app)
 {
     return {option("app", app), option("on", "On"), option("off", "Off")};
+}
+
+QVariantList scales(const QStringList &values, const QString &unit)
+{
+    QVariantList list {option("off", "Off")};
+    for (const QString &value : values)
+        list << option(value, value + unit);
+    return list;
+}
+
+// Size of the rendered picture in relation to the display, for each side
+double renderScale(const QString &dsr, const QString &imageScaling)
+{
+    // The usual steps are fractions, the names are rounded
+    static const QMap<QString, double> kExact {{"77", 1 / 1.3}, {"67", 1 / 1.5}, {"59", 1 / 1.7}, {"1.78", 4 / 3.0}};
+    if (imageScaling != "off")
+        return kExact.value(imageScaling, imageScaling.toDouble() / 100);
+    return dsr == "off" ? 1 : kExact.value(dsr, std::sqrt(dsr.toDouble()));
 }
 
 QString yieldMode(const QString &value)
@@ -105,6 +119,7 @@ QString driverProfileFile()
 
 QString sessionFile() { return paths::xdgConfig() + "/environment.d/60-nvapp.conf"; }
 QString layerDirectory() { return paths::xdgData() + "/nvapp/layer"; }
+QString cudaLibrary() { return paths::xdgData() + "/nvapp/libnvapp-cuda.so"; }
 QString manifestFile(const char *arch)
 {
     return paths::xdgData() + "/vulkan/implicit_layer.d/nvapp." + arch + ".json";
@@ -112,14 +127,21 @@ QString manifestFile(const char *arch)
 
 } // namespace
 
-Profiles::Profiles(int architecture, QObject *parent) : QObject(parent)
+Profiles::Profiles(const Computer &computer, QObject *parent) : QObject(parent), m_computer(computer)
 {
+    QVariantList cards {option("auto", "Application-controlled")};
+    for (const Computer::Card &card : computer.cards)
+        cards << option(card.uuid, card.name);
+    const QString oneCard = computer.cards.isEmpty()
+                                ? QStringLiteral("No NVIDIA graphics card was found.")
+                                : computer.cards.first().name + " is the only NVIDIA graphics card.";
+    const QString noGamescope = "Needs gamescope. Install it with your package manager, then restart nvapp.";
+
     const auto group = [this](const QString &title, const QList<Entry> &entries) {
         QVariantList list;
         for (const Entry &entry : entries) {
             list << entry.map;
-            if (entry.map["type"] != "reference")
-                m_settings[entry.map["key"].toString()] = entry.map;
+            m_settings[entry.map["key"].toString()] = entry.map;
         }
         m_groups << QVariantMap {{"title", title}, {"settings", list}};
     };
@@ -137,12 +159,30 @@ Profiles::Profiles(int architecture, QObject *parent) : QObject(parent)
                             "Like Ultra, and the card keeps high clocks when the processor is "
                             "the limit. Uses more power.")}),
         Entry("cudaFallback", "CUDA Memory Fallback",
-              "nvapp cannot change the CUDA system memory fallback policy.").readOnly(),
-        Entry("dsr", "DSR - Factors", "Virtual display resolutions are managed outside nvapp.").readOnly(),
+              "CUDA programs get system memory when the graphics card is full, instead of an error. That is much "
+              "slower, but they keep running. At most half of the system memory is used, and 2 GB stay free.")
+            .choice({option("app", "Prefer no fallback"), option("on", "Prefer fallback")})
+            .launch(),
+        Entry("dsr", "DSR - Factors",
+              "Renders with more pixels than the display has and scales the picture down, for smoother edges. "
+              "The game runs inside gamescope. Choose the higher resolution in the game if it does not do so itself. "
+              "The factor counts all pixels: 4.00x has twice the width and height.")
+            .choice(scales({"1.20", "1.50", "1.78", "2.00", "2.25", "3.00", "4.00"}, "x"))
+            .launch()
+            .unless(computer.gamescope, noGamescope, "Needs gamescope"),
         Entry("gpuAssignment", "GPU App Assignment",
-              "The graphics card detected by nvapp. Applications can select their own device.").readOnly(),
+              "The graphics card for Vulkan, DirectX and CUDA programs. Programs with a choice of their own may "
+              "ignore it.")
+            .choice(cards)
+            .launch()
+            .unless(computer.cards.size() > 1, oneCard,
+                    computer.cards.isEmpty() ? "Not available" : computer.cards.first().name),
         Entry("imageScaling", "Image Scaling",
-              "NVIDIA Image Scaling is separate from the sharpening control below.").readOnly(),
+              "Renders with fewer pixels for a higher frame rate. NVIDIA Image Scaling enlarges and sharpens the "
+              "picture. The game runs inside gamescope. Used instead of DSR if both are on.")
+            .choice(scales({"85", "77", "67", "59", "50"}, "%"))
+            .launch()
+            .unless(computer.gamescope, noGamescope, "Needs gamescope"),
         Entry("fpsLimit", "Max Frame Rate",
               "Cap the Vulkan layer at 10 to 1000 FPS. Type a number for an exact limit. "
               "Off leaves any in-game or Steam limit in place.")
@@ -152,26 +192,16 @@ Profiles::Profiles(int architecture, QObject *parent) : QObject(parent)
               "On Wayland, the compositor controls the display. See Display for its current policy.")
             .choice({option("app", "G-SYNC allowed"), option("off", "Fixed Refresh")})
             .launch(),
-        Entry("gdi", "OpenGL GDI Compatibility",
-              "GDI is a Windows graphics interface. This option has no native Linux equivalent.").readOnly(),
         Entry("power", "Power Management Mode",
               "Requests a performance boost for this game via VK_NV_low_latency2 on supported swapchains. "
               "It can use more power. This leaves the system PowerMizer policy and clock limits alone.")
             .choice({option("normal", "Normal"), option("max", "Prefer maximum performance")}),
-        Entry("vibrance", "RTX Dynamic Vibrance",
-              "nvapp has no RTX Dynamic Vibrance filter.").readOnly(),
-        Entry("rtxHdr", "RTX HDR",
-              "RTX HDR converts SDR games. The monitor HDR switch on Display is separate.").readOnly(),
         Entry("vsync", "Vertical Sync",
               "Controls the Vulkan presentation mode. Use 3D app setting lets the game or its launch options decide.")
             .choice({option("app", "Use 3D app setting"), option("on", "On", "No tearing."),
                      option("off", "Off", "Lowest latency, the picture can tear."),
                      option("fast", "Fast", "Only the newest completed frame is shown."),
                      option("adaptive", "Adaptive", "Late frames can be shown without waiting.")}),
-        Entry("vrss", "Virtual Reality – Variable Rate Super Sampling",
-              "nvapp has no VRSS override.").readOnly(),
-        Entry("presentMethod", "Vulkan/OpenGL Present Method",
-              "Windows presentation options do not control the Linux compositor.").readOnly(),
     });
 
     group("Legacy Settings", {
@@ -187,11 +217,15 @@ Profiles::Profiles(int architecture, QObject *parent) : QObject(parent)
             .choice({option("app", "Driver default"), option("on", "Allow if enabled"),
                      option("off", "Off")}).launch(),
         Entry("transparencyAA", "Antialiasing - Transparency",
-              "nvapp cannot force transparency antialiasing.").readOnly(),
+              "Smooths leaves, fences and hair: surfaces with holes cut out by the shader. Works in Vulkan and "
+              "DirectX games while their own multisampling (MSAA) is on, and costs performance there. Restart the "
+              "game after a change.")
+            .choice({option(0, "Off"), option(2, "2x Supersample"), option(4, "4x Supersample"),
+                     option(8, "8x Supersample")}),
         Entry("backgroundFps", "Background Application Max Frame Rate",
-              "The Vulkan layer cannot reliably identify background windows on Wayland.").readOnly(),
-        Entry("mfaa", "Multi-Frame Sampled AA (MFAA)",
-              "nvapp cannot force MFAA.").readOnly(),
+              "Limit for Vulkan and DirectX games while you use another window. Saves power and keeps the "
+              "computer responsive. Max Frame Rate still applies if it is lower.")
+            .slider(9, 1000, 1, "Off", "FPS"),
         Entry("sampleOptimization", "Texture Filtering - Anisotropic Sample Optimization",
               "Limit the game's anisotropy on Vulkan textures without raising lower values. "
               "The lower of this limit and the Quality limit applies. A fixed filtering level takes priority.")
@@ -251,7 +285,7 @@ Profiles::Profiles(int architecture, QObject *parent) : QObject(parent)
               "The driver adds a generated frame between two rendered ones.")
             .choice({option("app", "Off"), option("on", "On")})
             .launch()
-            .unless(architecture >= Nvml::kArchAda, "Needs a GeForce RTX 40 or newer."),
+            .unless(computer.architecture >= Nvml::kArchAda, "Needs a GeForce RTX 40 or newer.", "Needs RTX 40 or newer"),
     });
 
     group("OpenGL and driver", {
@@ -394,6 +428,15 @@ void Profiles::removeProgram(const QString &profile)
         touch();
 }
 
+void Profiles::setMainDisplay(const QString &connector)
+{
+    if (connector == m_mainDisplay)
+        return;
+    m_mainDisplay = connector;
+    if (m_enabled)
+        m_writer.start();
+}
+
 QStringList Profiles::launchSettings(const QString &profile) const
 {
     QStringList titles;
@@ -521,6 +564,30 @@ Environment Profiles::environment(const QString &profile, bool sessionOnly) cons
     }
     if (get("smoothMotion") == "on")
         env["NVPRESENT_ENABLE_SMOOTH_MOTION"] = "1";
+
+    if (get("cudaFallback") == "on")
+        env["LD_AUDIT"] = cudaLibrary();
+    if (const QString uuid = get("gpuAssignment"); uuid != "auto") {
+        for (const Computer::Card &card : m_computer.cards) {
+            if (card.uuid != uuid)
+                continue;
+            env["VK_LOADER_DEVICE_SELECT"] = card.pciId; // the loader lists it first
+            env["DXVK_FILTER_DEVICE_NAME"] = card.name;
+            env["VKD3D_FILTER_DEVICE_NAME"] = card.name;
+            env["CUDA_VISIBLE_DEVICES"] = uuid;
+        }
+    }
+    // These are for nvapp-run, which knows the size of the display
+    QString scaling = get("imageScaling");
+    if (isOwn(profile, "dsr") && !isOwn(profile, "imageScaling") && get("dsr") != "off")
+        scaling = "off"; // the game's own setting counts more than the one for all
+    if (const double scale = renderScale(get("dsr"), scaling); scale != 1) {
+        env["NVAPP_RENDER_SCALE"] = QString::number(scale, 'f', 4);
+        if (!m_mainDisplay.isEmpty())
+            env["NVAPP_DISPLAY"] = m_mainDisplay;
+        if (const int fps = get("backgroundFps").toInt(); fps > 0)
+            env["NVAPP_BACKGROUND_FPS"] = QString::number(fps);
+    }
     return env;
 }
 
@@ -533,7 +600,8 @@ QByteArray Profiles::layerConfig() const
         {"vsync", "vsync", true}, {"anisotropy", "anisotropy", true}, {"power", "power"},
         {"sampleOptimization", "sample_optimization"}, {"lodBias", "lod_bias"},
         {"negativeLod", "negative_lod"},
-        {"textureQuality", "texture_quality"}, {"trilinear", "trilinear_optimization"}};
+        {"textureQuality", "texture_quality"}, {"trilinear", "trilinear_optimization"},
+        {"transparencyAA", "transparency_aa"}, {"backgroundFps", "background_fps"}};
     QByteArray out = "# Written by nvapp\n";
     const auto section = [&](const QString &profile) {
         out += "\n[" + profile.toUtf8() + "]\n";
@@ -704,7 +772,7 @@ bool Profiles::installLayer()
             {"library_arch", bits},
             {"api_version", "1.4.0"},
             {"implementation_version", "1"},
-            {"description", "Low latency, frame limit and V-Sync from nvapp"},
+            {"description", "Low latency, frame limits, V-Sync and filtering from nvapp"},
             {"disable_environment", QJsonObject {{"DISABLE_NVAPP", "1"}}},
         };
         const QJsonObject manifest {{"file_format_version", "1.2.1"}, {"layer", layer}};
@@ -712,6 +780,7 @@ bool Profiles::installLayer()
         installed = installed || (written && qstrcmp(bits, "64") == 0);
     }
     copy("nvapp-run", paths::xdgData() + "/nvapp/nvapp-run");
+    copy("libnvapp-cuda.so", cudaLibrary());
     if (!installed && error.isEmpty())
         error = "The Vulkan layer is missing from this installation.";
     setError(error);

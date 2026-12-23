@@ -2,6 +2,7 @@
 #pragma once
 
 #include "nvml.h"
+#include "profiles.h"
 
 #include <QObject>
 #include <QProcess>
@@ -28,7 +29,7 @@ public:
 
     bool available() const { return m_nvml.ok(); }
     QString error() const { return QString::fromStdString(m_nvml.error()); }
-    int architecture() const;
+    Computer computer() const;
     QString driverVersion() const { return QString::fromStdString(m_nvml.driverVersion()); }
 
     QVariantList cards() const;

@@ -11,6 +11,8 @@ struct Settings {
     LowLatency lowLatency = LowLatency::Off;
     VSync vsync = VSync::App;
     int fpsLimit = 0;
+    int backgroundFps = 0;  // while another window is used
+    int transparencyAA = 0; // runs of a shader per pixel, 0: application-controlled
     int anisotropy = 0; // 0: application-controlled, 1: off, 2–16: forced level
     int anisotropyCap = 0;
     int sampleCap = 0;

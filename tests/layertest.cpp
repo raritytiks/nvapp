@@ -1,6 +1,8 @@
-// Renders without a window, or in one if built with SDL, and measures what the layer does: frame rate and the
-// time from the start of a frame until the GPU has finished it. With "shown" as
-// last argument it is the time until the frame is on the display.
+// Renders in a window, or without one if built without SDL, and measures what the
+// layer does: frame rate and the time from the start of a frame until the GPU
+// has finished it. With "shown" as last argument it is the time until the frame
+// is on the display. Without SDL it needs VK_EXT_headless_surface, which NVIDIA's
+// driver does not have.
 //   layertest <frames> <gpu work> [present mode 0-3] [shown]
 #include <chrono>
 #include <cstdio>
@@ -170,6 +172,7 @@ int main(int argc, char **argv)
             vkResetFences(device, 1, &f);
             lock.lock();
             open.pop_front();
+            changed.notify_all();
         }
     });
 
@@ -180,6 +183,11 @@ int main(int argc, char **argv)
 #ifdef WITH_SDL
         for (SDL_Event event; SDL_PollEvent(&event);) { }
 #endif
+        {
+            // The fences of the thread are used again, it must not fall behind
+            std::unique_lock lock(mutex);
+            changed.wait(lock, [&] { return open.size() < kFences - 1; });
+        }
         const auto start = Clock::now(); // the game would read the input here
         const int i = f % kFlight;
         VK(vkWaitForFences(device, 1, &fence[i], VK_TRUE, UINT64_MAX));
@@ -222,7 +230,7 @@ int main(int argc, char **argv)
             std::lock_guard lock(mutex);
             open.push_back({f, start});
         }
-        changed.notify_one();
+        changed.notify_all();
         VK(vkQueuePresentKHR(queue, &pi));
     }
     const double total = ms(Clock::now() - begin);
@@ -230,7 +238,7 @@ int main(int argc, char **argv)
         std::lock_guard lock(mutex);
         open.push_back({-1, {}});
     }
-    changed.notify_one();
+    changed.notify_all();
     watcher.join();
     vkDeviceWaitIdle(device);
     printf("%.1f fps, %.2f ms latency\n", (frames - frames / 4) * 1000.0 / total, latency / measured);

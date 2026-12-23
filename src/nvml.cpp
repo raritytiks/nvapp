@@ -1,6 +1,7 @@
 #include "nvml.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <dlfcn.h>
 
 namespace {
@@ -10,6 +11,12 @@ using Device = void *;
 struct PowerMizerModes { unsigned currentMode, mode, supportedPowerMizerModes; };
 struct Utilization { unsigned gpu, memory; };
 struct Memory { unsigned long long total, free, used; };
+struct PciInfo {
+    char legacyBusId[16];
+    unsigned domain, bus, device;
+    unsigned id, subsystem; // id: device in the upper half, vendor in the lower one
+    char busId[32];
+};
 struct ClockOffset {
     unsigned version;
     unsigned type;
@@ -44,6 +51,7 @@ struct Nvml::Api {
     NVML(int, nvmlDeviceGetName, Device, char *, unsigned);
     NVML(int, nvmlDeviceGetUUID, Device, char *, unsigned);
     NVML(int, nvmlDeviceGetVbiosVersion, Device, char *, unsigned);
+    NVML(int, nvmlDeviceGetPciInfo_v3, Device, PciInfo *);
     NVML(int, nvmlDeviceGetArchitecture, Device, unsigned *);
     NVML(int, nvmlDeviceGetUtilizationRates, Device, Utilization *);
     NVML(int, nvmlDeviceGetMemoryInfo, Device, Memory *);
@@ -92,6 +100,7 @@ struct Nvml::Api {
         LOAD(nvmlDeviceGetName);
         LOAD(nvmlDeviceGetUUID);
         LOAD(nvmlDeviceGetVbiosVersion);
+        LOAD(nvmlDeviceGetPciInfo_v3);
         LOAD(nvmlDeviceGetArchitecture);
         LOAD(nvmlDeviceGetUtilizationRates);
         LOAD(nvmlDeviceGetMemoryInfo);
@@ -212,6 +221,11 @@ GpuInfo Nvml::info(int index) const
     info.name = text(m_api->nvmlDeviceGetName, d);
     info.uuid = text(m_api->nvmlDeviceGetUUID, d);
     info.vbios = text(m_api->nvmlDeviceGetVbiosVersion, d);
+    if (PciInfo pci {}; call(m_api->nvmlDeviceGetPciInfo_v3, d, &pci)) {
+        char id[16];
+        snprintf(id, sizeof(id), "%04x:%04x", pci.id & 0xffff, pci.id >> 16);
+        info.pciId = id;
+    }
     info.architecture = value(m_api->nvmlDeviceGetArchitecture, d);
     info.maxCoreClock = value(m_api->nvmlDeviceGetMaxClockInfo, d, int(kClockGraphics));
     info.maxMemoryClock = value(m_api->nvmlDeviceGetMaxClockInfo, d, int(kClockMemory));

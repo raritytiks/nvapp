@@ -2,6 +2,8 @@
 
 #include "paths.h"
 
+#include <QStandardPaths>
+
 namespace {
 
 // What keeps the clocks down (nvmlClocksEventReason*)
@@ -51,12 +53,17 @@ Gpu::Gpu(QObject *parent) : QObject(parent)
     }
 }
 
-int Gpu::architecture() const
+Computer Gpu::computer() const
 {
-    int newest = 0;
-    for (int i = 0; i < m_nvml.count(); ++i)
-        newest = std::max(newest, m_nvml.info(i).architecture);
-    return newest;
+    Computer computer;
+    for (int i = 0; i < m_nvml.count(); ++i) {
+        const GpuInfo info = m_nvml.info(i);
+        computer.architecture = std::max(computer.architecture, info.architecture);
+        computer.cards << Computer::Card {QString::fromStdString(info.name), QString::fromStdString(info.uuid),
+                                          QString::fromStdString(info.pciId)};
+    }
+    computer.gamescope = !QStandardPaths::findExecutable("gamescope").isEmpty();
+    return computer;
 }
 
 QVariantList Gpu::cards() const

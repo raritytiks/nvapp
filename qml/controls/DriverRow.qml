@@ -9,13 +9,13 @@ Rectangle {
     readonly property bool global: profile === "global"
     readonly property bool own: { Profiles.revision; return !global && Profiles.isOwn(profile, setting.key) }
     readonly property bool editable: setting.available
-    readonly property bool gpu: setting.key === "gpuAssignment"
     readonly property string reference: Profiles.reference(profile, setting.key)
     readonly property bool numeric: setting.type === "slider"
     readonly property var value: { Profiles.revision; return Profiles.value(profile, setting.key) }
     readonly property var inherited: { Profiles.revision; return Profiles.value("global", setting.key) }
     readonly property string help: {
-        const description = (reference ? "Windows reference only. " : "") + (setting.reason || setting.text)
+        const description = setting.text + (setting.reason ? " " + setting.reason : "")
+                            + (reference ? " The Windows profile has " + reference.replace("Global - ", "") + "." : "")
         if (setting.key !== "power" || !(Gpu.status.powerMizer >= 0)) return description
         const policy = ["Adaptive", "Prefer maximum performance", "Auto", "Prefer consistent performance"]
         return description + " NVML currently reports " + policy[Gpu.status.powerMizer] + "."
@@ -93,23 +93,12 @@ Rectangle {
     }
 
     Label {
-        id: source
-        visible: !row.editable && !!row.reference
-        anchors.right: parent.right
-        anchors.rightMargin: 20
-        y: (row.lineHeight - height) / 2
-        text: "Windows"
-        font.pixelSize: 12
-        color: Theme.text3
-    }
-    Label {
         visible: !row.editable
         x: row.split
         y: (row.lineHeight - height) / 2
-        width: row.width - x - (source.visible ? source.width + 32 : 20)
-        text: row.gpu ? (row.global ? "" : "Global - ") + (Gpu.cards.length === 1 ? Gpu.cards[0] : "System default")
-                       : row.reference || "Not available"
-        color: row.gpu ? Theme.tableValue : Theme.text3
+        width: row.width - x - 20
+        text: row.setting.hint || ""
+        color: Theme.text3
         wrapMode: Text.NoWrap
         elide: Text.ElideRight
     }

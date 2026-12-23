@@ -18,11 +18,13 @@ nvapp is an independent project. It is not made, supported or approved by NVIDIA
 | | |
 |---|---|
 | **Low latency mode** | On, Ultra and Ultra + Boost. Ultra uses NVIDIA Reflex, also in games that have no Reflex support |
-| **Frame rate** | 10–1000 FPS or Off, V-Sync (on, off, fast, adaptive), G-SYNC per game |
-| **Image quality** | Anisotropic filtering, mip LOD bias, trilinear filtering, image sharpening |
+| **Frame rate** | 10–1000 FPS or Off, a lower limit in the background, V-Sync (on, off, fast, adaptive), G-SYNC per game |
+| **Image quality** | Anisotropic filtering, mip LOD bias, trilinear filtering, transparency antialiasing, image sharpening |
+| **Scaling** | DSR (render larger) and NVIDIA Image Scaling (render smaller), with [gamescope](https://github.com/ValveSoftware/gamescope) |
+| **CUDA** | Uses system memory when the graphics card is full, instead of an error |
 | **DLSS** | Choose the model, use newer DLSS files (with Proton-CachyOS or GE-Proton), show the DLSS indicator, Smooth Motion (RTX 40 and newer) |
 | **Games** | Finds your Steam library, other programs can be added. Shows frame rate and render latency of running games |
-| **Displays** | Resolution, refresh rate, variable refresh rate, HDR and brightness on KDE Plasma. A bad mode goes back by itself after 15 seconds |
+| **Displays** | Resolution, refresh rate, variable refresh rate, HDR, digital vibrance and brightness on KDE Plasma. A bad mode goes back by itself after 15 seconds |
 | **Performance** | Live charts, power limit, temperature target, clock offsets, fan speed. Can be applied at every start |
 | **Driver** | Installed and available version, what is new |
 
@@ -90,11 +92,23 @@ in a dropdown or the frame limit editor to inherit future global changes. Click 
 **Show Legacy Settings** opens the filtering and antialiasing controls.
 
 Steam launch options can still limit FPS or override V-Sync. The game header shows recognized options.
-Rows marked **Windows** display reference values from the profile and never change a Linux setting.
+Some options of the Windows driver are missing because the Linux driver has nothing behind them: OpenGL GDI
+compatibility, the present method, MFAA, VRSS, RTX HDR and RTX Dynamic Vibrance.
 
 * **Power Management Mode** requests a per-game performance boost through
   [VK_NV_low_latency2](https://docs.vulkan.org/refpages/latest/refpages/source/VkLatencySleepModeInfoNV.html)
   where available. Hardware clocks and the system PowerMizer policy remain under driver control.
+* **Background Application Max Frame Rate** (legacy settings) limits Vulkan and DirectX games while you use another
+  window. The layer asks the X11 or Wayland connection of the game, so it works on any desktop. If it can't find out,
+  it does not limit.
+* **Antialiasing - Transparency** (legacy settings) smooths surfaces from which the shader cuts out holes, such as
+  leaves and fences. The game's own MSAA has to be on.
+* **DSR** and **Image Scaling** start the game inside gamescope. They count from the native resolution of your main
+  display. Set `NVAPP_DISPLAY_SIZE=2560x1440` in front of `nvapp-run` if that is not the one you play on.
+* **CUDA Memory Fallback** gives CUDA programs pinned system memory when the graphics card is full. That is many times
+  slower, but the program keeps running. It takes at most half of the system memory and leaves 2 GB free. Memory that
+  a program manages itself page by page (`cuMemCreate`, `cuMemAllocManaged`) is left alone. Start the program with
+  `nvapp-run`, for example `nvapp-run python train.py`.
 * **OpenGL and driver** lets you change how the driver yields CPU time while it waits. Under **Global Settings**,
   you can also turn off the shader disk cache or choose a size from 1 to 100 GB. Sign out and back in to apply
   the cache setting to your desktop session.
@@ -130,6 +144,13 @@ VKD3D-Proton translate them to Vulkan. The layer limits frames, overrides V-Sync
 - *On* lets a game start its next frame only when the previous one is on the display (`VK_KHR_present_wait`).
 - *Ultra* also hands the pacing to the driver (`VK_NV_low_latency2`, the interface behind Reflex) and sets the markers
   it needs. If a game brings its own Reflex support, the layer only makes sure that it is on.
+- *Transparency antialiasing* lets shaders that throw away pixels run for several samples of each pixel.
+
+**Digital vibrance.** Set through the display module of the driver, the way its own tools do it. The interface changes
+between driver releases, nvapp knows it for 575 to 621 and leaves the setting out with any other.
+
+**CUDA fallback.** `libnvapp-cuda.so` is loaded by the dynamic linker (`LD_AUDIT`) into programs started by `nvapp-run`.
+It only replaces the functions of the CUDA driver that allocate and free memory.
 
 **Driver profiles.** Native OpenGL games get their settings from an application profile that the driver reads.
 
@@ -141,13 +162,15 @@ against the limits the driver reports, and polkit asks for your password.
 | File | Purpose |
 |---|---|
 | `~/.local/share/vulkan/implicit_layer.d/nvapp.*.json` | loads the layer |
-| `~/.local/share/nvapp/` | the layer and `nvapp-run` |
+| `~/.local/share/nvapp/` | the layer, the CUDA fallback and `nvapp-run` |
 | `~/.nv/nvidia-application-profiles-rc.d/60-nvapp` | settings for OpenGL games |
 | `~/.config/environment.d/60-nvapp.conf` | DLSS and shader cache settings for all games |
 | `~/.config/nvapp/` | your choices |
+| `~/.config/autostart/nvapp-vibrance.desktop` | only with digital vibrance, sets it again at login |
 | `/etc/nvapp/tuning.conf` | only with "Apply at every start" |
 
-Turning off "Game settings" removes the layer, the profile and the environment file. Your choices stay.
+Turning off "Game settings" removes the layer, the profile and the environment file. Your choices stay. Digital vibrance
+belongs to the display and stays until you set it to 0.
 
 ## What has been tested
 
@@ -155,13 +178,20 @@ On one computer with a GeForce RTX 3090, driver 620.85.02 with the open kernel m
 
 - Low latency modes, frame limit and V-Sync override, with the test program and `vkcube`. The Khronos validation layer
   reported no errors.
+- The background limit, with the test program on X11 and on Wayland and with every low latency mode.
+- Transparency antialiasing, with a test program that draws a fence with holes. Not in a game.
+- DSR and Image Scaling with gamescope 3.17.1 and the test program.
+- The CUDA fallback, with a test program and with PyTorch 2.11 and its two allocators, on a card that pretended to have
+  only 512 MB. Results were the same as without it. Not with a card that is really full.
+- Reading and setting digital vibrance with driver 620.85.02.
 - Reading all values of the graphics card, the Steam library and the displays.
 - The settings logic and all generated files, by unit tests.
 
 Not tested yet:
 
 - **Applying power limit, clocks, temperature target and fan speed.** Only the checks of the helper have been run.
-- Changing display settings from the app.
+- Changing display settings from the app, except digital vibrance.
+- Choosing between several graphics cards.
 - The layer in real games, and in 32-bit games beyond loading it.
 - The DLSS overrides in a game.
 - Any other graphics card, computers with several cards, laptops, X11, and desktops other than Plasma.
@@ -183,7 +213,8 @@ ctest --test-dir build
 | `layer/` | the Vulkan layer, without dependencies besides the Vulkan headers |
 | `helper/` | the program that runs as root |
 | `run/` | `nvapp-run` |
-| `tests/` | unit tests, `layertest` (measures the layer), `uishots` (takes a picture of every page) |
+| `cuda/` | the CUDA fallback |
+| `tests/` | unit tests, `layertest` (measures the layer), `cutouttest` (transparency antialiasing), `cudatest` (CUDA fallback), `uishots` (takes a picture of every page) |
 
 Reports from other cards are welcome, also when everything works.
 

@@ -1,10 +1,12 @@
 #include "../layer/config.h"
 #include "../layer/sampler.h"
+#include "../layer/transparency.h"
 #include "displays.h"
 #include "driver.h"
 #include "games.h"
 #include "nvml.h"
 #include "profiles.h"
+#include "vibrance.h"
 
 #include <QDir>
 #include <QFile>
@@ -44,7 +46,7 @@ private slots:
     // What is set in the app arrives in the layer
     void layerFollowsProfiles()
     {
-        Profiles p(7);
+        Profiles p({7});
         p.set("global", "lowLatency", "ultra");
         p.set("global", "fpsLimit", 160);
         p.set("steam:1000", "fpsLimit", 0);
@@ -70,7 +72,7 @@ private slots:
 
     void explicitGameSettings()
     {
-        Profiles p(7);
+        Profiles p({7});
         p.set("global", "lowLatency", "boost");
         const QString game = "steam:1234";
         p.set(game, "lowLatency", "ultra");
@@ -80,7 +82,7 @@ private slots:
         p.set(game, "trilinear", "off");
         p.set(game, "textureQuality", "highPerformance");
         p.set(game, "gsync", "off");
-        p.set(game, "gdi", "on");
+        p.set(game, "gdi", "on"); // only exists on Windows
         QCOMPARE(p.ownCount(game), 7);
         QVERIFY(p.isOwn(game, "fpsLimit"));
         QVERIFY(p.isOwn(game, "vsync"));
@@ -124,7 +126,7 @@ private slots:
         base.mipLodBias = -1;
         base.anisotropyEnable = VK_TRUE;
         base.maxAnisotropy = 16;
-        Profiles p(7);
+        Profiles p({7});
         p.set("steam:7", "textureQuality", "highPerformance");
         auto cfg = read(p, "7", "test");
         auto adjusted = textureSampler(base, cfg, true, 16);
@@ -153,7 +155,7 @@ private slots:
 
     void anisotropyOff()
     {
-        Profiles p(7);
+        Profiles p({7});
         const QString game = "exe:Game";
         p.set("global", "anisotropy", 16);
         p.set(game, "anisotropy", 1); // Off, distinct from application-controlled
@@ -186,13 +188,13 @@ private slots:
         p.set("global", "anisotropy", 1);
         QVERIFY(!apply().anisotropyEnable);
         QTest::qWait(250);
-        Profiles restored(7);
+        Profiles restored({7});
         QCOMPARE(read(restored, "", "game").anisotropy, 1);
     }
 
     void filterOverrides()
     {
-        Profiles p(7);
+        Profiles p({7});
         VkSamplerCreateInfo base {};
         base.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
         base.minFilter = base.magFilter = VK_FILTER_LINEAR;
@@ -233,9 +235,132 @@ private slots:
         QCOMPARE(apply().maxAnisotropy, 4.0f);
     }
 
+    void backgroundLimit()
+    {
+        Profiles p({7});
+        QCOMPARE(read(p, "3", "game").backgroundFps, 0);
+        p.set("global", "backgroundFps", 30);
+        p.set("steam:3", "backgroundFps", 0);
+        QCOMPARE(read(p, "4", "game").backgroundFps, 30);
+        QCOMPARE(read(p, "3", "game").backgroundFps, 0);
+        QCOMPARE(read(p, "4", "game").fpsLimit, 0);
+        QCOMPARE(parseSettings("[global]\nbackground_fps=2\n", {}).backgroundFps, 0);
+    }
+
+    void transparencyAntialiasing()
+    {
+        Profiles p({7});
+        p.set("steam:3", "transparencyAA", 4);
+        QCOMPARE(read(p, "3", "game").transparencyAA, 4);
+        QCOMPARE(read(p, "4", "game").transparencyAA, 0);
+
+        const uint32_t kill[] = {0x07230203, 0, 0, 0, 0, (2u << 16) | 17, 252, (1u << 16) | 252};
+        QVERIFY(discardsPixels(kill, sizeof(kill)));
+        QVERIFY(!discardsPixels(kill, sizeof(kill) - 4)); // 252 is an operand there
+        const uint32_t broken[] = {0x07230203, 0, 0, 0, 0, 17, (1u << 16) | 252};
+        QVERIFY(!discardsPixels(broken, sizeof(broken))); // must end
+        QVERIFY(!discardsPixels(kill + 1, sizeof(kill) - 4));
+        QVERIFY(!discardsPixels(nullptr, 0));
+
+        VkPipelineMultisampleStateCreateInfo samples {};
+        samples.rasterizationSamples = VK_SAMPLE_COUNT_8_BIT;
+        QCOMPARE(supersampled(samples, 4).minSampleShading, 0.5f);
+        QVERIFY(supersampled(samples, 4).sampleShadingEnable);
+        samples.rasterizationSamples = VK_SAMPLE_COUNT_2_BIT;
+        QCOMPARE(supersampled(samples, 8).minSampleShading, 1.0f);
+        samples.sampleShadingEnable = VK_TRUE;
+        samples.minSampleShading = 1;
+        QCOMPARE(supersampled(samples, 1).minSampleShading, 1.0f); // never less than the game wants
+
+        VkPipelineRasterizationStateCreateInfo raster {};
+        VkGraphicsPipelineCreateInfo info {};
+        info.pRasterizationState = &raster;
+        info.pMultisampleState = &samples;
+        QVERIFY(usesMultisampling(info));
+        info.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
+        QVERIFY(!usesMultisampling(info));
+        info.flags = 0;
+        raster.rasterizerDiscardEnable = VK_TRUE;
+        info.pMultisampleState = reinterpret_cast<VkPipelineMultisampleStateCreateInfo *>(1); // allowed then
+        QVERIFY(!usesMultisampling(info));
+        raster.rasterizerDiscardEnable = VK_FALSE;
+        info.pMultisampleState = &samples;
+        const VkDynamicState dynamic[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_RASTERIZATION_SAMPLES_EXT};
+        VkPipelineDynamicStateCreateInfo state {};
+        state.dynamicStateCount = 1;
+        state.pDynamicStates = dynamic;
+        info.pDynamicState = &state;
+        QVERIFY(usesMultisampling(info));
+        state.dynamicStateCount = 2;
+        QVERIFY(!usesMultisampling(info));
+        samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        info.pDynamicState = nullptr;
+        QVERIFY(!usesMultisampling(info));
+    }
+
+    void renderScale()
+    {
+        Computer computer {7, {}, true};
+        Profiles p(computer), without({7});
+        const auto scale = [&](const char *profile) { return p.environment(profile).value("NVAPP_RENDER_SCALE"); };
+        without.set("global", "dsr", "4.00");
+        QVERIFY(without.environment("global").isEmpty()); // gamescope is missing
+        QCOMPARE(scale("global"), QString());
+        p.set("global", "dsr", "4.00");
+        QCOMPARE(scale("global"), "2.0000");
+        p.set("global", "dsr", "2.25");
+        QCOMPARE(scale("global"), "1.5000");
+        p.set("global", "dsr", "1.78");
+        QCOMPARE(scale("global"), "1.3333");
+        p.set("steam:1", "imageScaling", "67");
+        QCOMPARE(scale("steam:1"), "0.6667");
+        p.set("steam:1", "imageScaling", "off");
+        QCOMPARE(scale("steam:1"), "1.3333"); // the one for all
+        p.set("global", "dsr", "off");
+        p.set("global", "imageScaling", "50");
+        QCOMPARE(scale("global"), "0.5000");
+        p.set("steam:2", "dsr", "4.00");
+        QCOMPARE(scale("steam:2"), "2.0000"); // its own beats the one for all
+        p.setMainDisplay("DP-1");
+        p.set("global", "backgroundFps", 20);
+        QCOMPARE(p.environment("global")["NVAPP_DISPLAY"], "DP-1");
+        QCOMPARE(p.environment("global")["NVAPP_BACKGROUND_FPS"], "20");
+        QVERIFY(!p.environment("global", true).contains("NVAPP_RENDER_SCALE")); // not for the desktop
+    }
+
+    void cudaAndCards()
+    {
+        Computer computer {7, {{"Card A", "GPU-a", "10de:0001"}}};
+        Profiles one(computer);
+        one.set("global", "gpuAssignment", "GPU-a");
+        QVERIFY(one.environment("global").isEmpty()); // nothing to choose
+        computer.cards << Computer::Card {"Card B", "GPU-b", "10de:0002"};
+        Profiles two(computer);
+        two.set("exe:train", "gpuAssignment", "GPU-b");
+        const Environment env = two.environment("exe:train");
+        QCOMPARE(env["VK_LOADER_DEVICE_SELECT"], "10de:0002");
+        QCOMPARE(env["DXVK_FILTER_DEVICE_NAME"], "Card B");
+        QCOMPARE(env["CUDA_VISIBLE_DEVICES"], "GPU-b");
+        QVERIFY(!env.contains("LD_AUDIT"));
+        two.set("exe:train", "cudaFallback", "on");
+        QVERIFY(two.environment("exe:train")["LD_AUDIT"].endsWith("/nvapp/libnvapp-cuda.so"));
+        QVERIFY(two.environment("global").isEmpty());
+        QCOMPARE(two.launchSettings("exe:train").size(), 2);
+    }
+
+    void vibranceVersions()
+    {
+        for (const char *version : {"575.51.03", "580.178.04", "595.80", "610.43.03", "615.71.10", "620.85.02", "621.73.07"})
+            QVERIFY(vibrance::known(version));
+        for (const char *version : {"", "nonsense", "570.144", "600.10", "616.1", "622.1", "700.1"})
+            QVERIFY(!vibrance::known(version)); // never guess
+        QVERIFY(!vibrance::get("no such display"));
+        QVERIFY(!vibrance::get("../../x"));
+    }
+
     void openGlOptions()
     {
-        Profiles p(7);
+        Profiles p({7});
         p.set("global", "shaderCache", "off");
         QCOMPARE(p.environment("global", true)["__GL_SHADER_DISK_CACHE"], "0");
         QVERIFY(!p.environment("global").contains("__GL_SHADER_DISK_CACHE_SIZE"));
@@ -258,7 +383,7 @@ private slots:
 
     void layerLeavesDesktopAlone()
     {
-        Profiles p(7);
+        Profiles p({7});
         p.set("global", "fpsLimit", 60);
         QVERIFY(!read(p, "", "kwin_wayland").active);
         QVERIFY(!read(p, "", "plasmashell").active);
@@ -280,7 +405,7 @@ private slots:
 
     void profilesFallBack()
     {
-        Profiles p(7);
+        Profiles p({7});
         QCOMPARE(p.value("steam:1", "lowLatency").toString(), "off");
         p.set("global", "lowLatency", "on");
         QCOMPARE(p.value("steam:1", "lowLatency").toString(), "on");
@@ -298,7 +423,7 @@ private slots:
 
     void environmentVariables()
     {
-        Profiles p(7);
+        Profiles p({7});
         QVERIFY(p.environment("global").isEmpty());
         p.set("global", "vsync", "off");
         p.set("global", "anisotropy", 16);
@@ -319,7 +444,7 @@ private slots:
 
     void smoothMotionNeedsNewCard()
     {
-        Profiles old(7), ada(Nvml::kArchAda);
+        Profiles old({7}), ada({Nvml::kArchAda});
         for (Profiles *p : {&old, &ada})
             p->set("global", "smoothMotion", "on");
         QVERIFY(!old.environment("global").contains("NVPRESENT_ENABLE_SMOOTH_MOTION"));
@@ -328,7 +453,7 @@ private slots:
 
     void driverProfiles()
     {
-        Profiles p(7);
+        Profiles p({7});
         p.set("global", "vsync", "off");
         p.set("exe:glxgears", "vsync", "app");
         const QJsonArray rules = QJsonDocument::fromJson(p.driverProfiles())["rules"].toArray();
@@ -345,7 +470,7 @@ private slots:
     {
         const QString manifest = ".local/share/vulkan/implicit_layer.d/nvapp.x86_64.json";
         {
-            Profiles p(7);
+            Profiles p({7});
             p.set("global", "vsync", "off");
             p.set("global", "sharpening", 20);
             p.set("global", "dlssPreset", "k");
@@ -369,7 +494,7 @@ private slots:
             QCOMPARE(p.launchSettings("global"), QStringList {"Image sharpening"});
             QVERIFY(file(".nv/nvidia-application-profiles-rc.d/60-nvapp").contains("GLSyncToVblank"));
         }
-        Profiles again(7);
+        Profiles again({7});
         QVERIFY(again.enabled());
         QCOMPARE(again.value("global", "vsync").toString(), "off");
         again.setEnabled(false);
@@ -383,7 +508,7 @@ private slots:
     void runCommandSetsVariables()
     {
         const QString run = QCoreApplication::applicationDirPath() + "/nvapp-run";
-        Profiles p(7);
+        Profiles p({7});
         p.set("global", "dlssUpgrade", "on");
         p.set("steam:5", "sharpening", 30);
         p.set("steam:5", "anisotropy", 1);
@@ -410,6 +535,57 @@ private slots:
         QVERIFY(!environment("../../x").contains("__GL_SHARPEN_VALUE=30"));
     }
 
+    void runCommandScales()
+    {
+        const QString run = QCoreApplication::applicationDirPath() + "/nvapp-run";
+        QTemporaryDir bin;
+        const QString fake = bin.path() + "/gamescope";
+        QFile script(fake);
+        QVERIFY(script.open(QIODevice::WriteOnly));
+        script.write("#!/bin/sh\necho \"preload=$LD_PRELOAD vsync=$__GL_SYNC_TO_VBLANK\"\n"
+                     "while [ \"$1\" != -- ]; do printf '%s ' \"$1\"; shift; done; echo; shift; exec \"$@\"\n");
+        script.close();
+        script.setPermissions(QFile::ReadOwner | QFile::ExeOwner);
+        Computer computer {7, {}, true};
+        Profiles p(computer);
+        p.set("global", "imageScaling", "67");
+        p.set("global", "vsync", "off");
+        p.set("global", "backgroundFps", 25);
+        p.set("steam:5", "imageScaling", "off");
+        p.set("steam:5", "dsr", "2.25");
+        p.set("steam:6", "imageScaling", "off");
+        p.writeFiles();
+        const auto start = [&](const QString &app, const QString &size, bool inside = false) {
+            QProcess process;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("PATH", bin.path() + ":" + env.value("PATH"));
+            env.insert("SteamAppId", app);
+            env.insert("LD_PRELOAD", "libc.so.6"); // like the overlay of Steam
+            env.insert("NVAPP_DISPLAY_SIZE", size);
+            if (inside)
+                env.insert("GAMESCOPE_WAYLAND_DISPLAY", "gamescope-0");
+            process.setProcessEnvironment(env);
+            process.start(run, {"sh", "-c", "echo game=$1 preload=$LD_PRELOAD vsync=$__GL_SYNC_TO_VBLANK "
+                                            "scale=$NVAPP_RENDER_SCALE", "sh", "a b"});
+            process.waitForFinished();
+            return QString::fromUtf8(process.readAllStandardOutput()).trimmed().split('\n');
+        };
+        const QString game = "game=a b preload=libc.so.6 vsync=0 scale=";
+        QStringList out = start("1", "2560x1440");
+        QCOMPARE(out.size(), 3);
+        QCOMPARE(out[0], "preload= vsync="); // the settings are not for gamescope
+        QCOMPARE(out[1].trimmed(), "-f -W 2560 -H 1440 -w 1706 -h 960 -F nis --sharpness 10 -o 25");
+        QCOMPARE(out[2], game);
+        out = start("5", "2560x1440");
+        QCOMPARE(out.value(1).trimmed(), "-f -W 2560 -H 1440 -w 3840 -h 2160 -F linear -o 25");
+        QCOMPARE(out.value(2), game);
+        QCOMPARE(start("6", "2560x1440"), QStringList {game});        // no scaling
+        QCOMPARE(start("1", "2560x1440", true), QStringList {game});  // already inside
+        QCOMPARE(start("1", "nonsense"), QStringList {game});         // still has to start
+        QVERIFY(QFile::remove(fake));
+        QCOMPARE(start("1", "2560x1440"), QStringList {game});
+    }
+
     void vdf()
     {
         const QVariantMap map = parseVdf("\"AppState\" { // x\n \"appid\" \"5\"\n \"name\" \"A \\\"b\\\"\"\n"
@@ -430,7 +606,7 @@ private slots:
     void displays()
     {
         const QVariantList list = Displays::parse(R"({"outputs":[
-            {"name":"DP-1","connected":true,"enabled":true,"currentModeId":"2","vrrPolicy":2,"hdr":false,
+            {"name":"DP-1","connected":true,"enabled":true,"priority":1,"currentModeId":"2","vrrPolicy":2,"hdr":false,
              "brightness":0.5,"scale":1.25,"sizeMM":{"width":600,"height":340},"modes":[
               {"id":"1","refreshRate":59.95,"size":{"width":2560,"height":1440}},
               {"id":"2","refreshRate":143.9,"size":{"width":2560,"height":1440}},
@@ -441,6 +617,7 @@ private slots:
         QCOMPARE(d["inches"].toInt(), 27);
         QCOMPARE(d["resolution"].toString(), "2560 × 1440");
         QCOMPARE(d["vrr"].toString(), "automatic");
+        QVERIFY(d["main"].toBool());
         const QVariantList sizes = d["resolutions"].toList();
         QCOMPARE(sizes[0].toMap()["value"].toString(), "3840 × 2160");
         const QVariantList rates = sizes[1].toMap()["rates"].toList();

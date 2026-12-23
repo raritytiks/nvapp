@@ -1,10 +1,17 @@
 #include "displays.h"
 
+#include "paths.h"
+#include "vibrance.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMap>
 #include <QProcess>
+#include <QSaveFile>
 #include <QStandardPaths>
 
 #include <algorithm>
@@ -20,6 +27,26 @@ QProcess *newProcess(QObject *parent)
     environment.remove("QT_QPA_PLATFORM");
     process->setProcessEnvironment(environment);
     return process;
+}
+
+QString vibranceFile() { return paths::config() + "/vibrance.json"; }
+QString autostartFile() { return paths::xdgConfig() + "/autostart/nvapp-vibrance.desktop"; }
+
+QJsonObject savedVibrance()
+{
+    QFile file(vibranceFile());
+    return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
+}
+
+int strongest(int value) { return value < 0 ? -vibrance::kMin : vibrance::kMax; }
+int toDriver(int percent) { return int(std::lround(percent * strongest(percent) / 100.0)); }
+int toPercent(int value) { return int(std::lround(value * 100.0 / strongest(value))); }
+
+bool writeFile(const QString &path, const QByteArray &data)
+{
+    QDir().mkpath(QFileInfo(path).path());
+    QSaveFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(data) == data.size() && file.commit();
 }
 
 } // namespace
@@ -86,6 +113,7 @@ QVariantList Displays::parse(const QByteArray &json)
             {"hdr", output["hdr"].toBool()},
             {"scale", output["scale"].toDouble(1)},
             {"brightness", output.contains("brightness") ? output["brightness"].toDouble() : -1.0},
+            {"main", output["priority"].toInt() == 1},
         };
     }
     return list;
@@ -98,6 +126,13 @@ void Displays::refresh()
     QProcess *process = newProcess(this);
     connect(process, &QProcess::finished, this, [this, process] {
         m_displays = parse(process->readAllStandardOutput());
+        for (QVariant &entry : m_displays) {
+            QVariantMap display = entry.toMap();
+            if (const auto value = vibrance::get(display["name"].toString().toStdString())) {
+                display["vibrance"] = toPercent(*value);
+                entry = display;
+            }
+        }
         m_error = m_displays.isEmpty() ? QStringLiteral("Plasma reported no displays.") : QString();
         process->deleteLater();
         emit changed();
@@ -131,4 +166,44 @@ void Displays::apply(const QString &display, const QVariantMap &changes)
         refresh();
     });
     process->start(m_program, arguments);
+}
+
+void Displays::setVibrance(const QString &display, int percent)
+{
+    percent = std::clamp(percent, -vibranceLimit(), vibranceLimit());
+    if (vibrance::set(display.toStdString(), toDriver(percent))) {
+        QJsonObject saved = savedVibrance();
+        if (percent)
+            saved[display] = percent;
+        else
+            saved.remove(display);
+        if (saved.isEmpty()) {
+            QFile::remove(vibranceFile());
+            QFile::remove(autostartFile());
+        } else {
+            QString program = QStandardPaths::findExecutable("nvapp");
+            if (program.isEmpty())
+                program = QCoreApplication::applicationFilePath();
+            writeFile(vibranceFile(), QJsonDocument(saved).toJson());
+            writeFile(autostartFile(), "[Desktop Entry]\nType=Application\nName=nvapp digital vibrance\n"
+                                       "Exec=\"" + program.toUtf8() + "\" --restore-vibrance\nNoDisplay=true\n");
+        }
+    }
+    refresh();
+}
+
+void Displays::restoreVibrance()
+{
+    const QJsonObject saved = savedVibrance();
+    for (auto it = saved.begin(); it != saved.end(); ++it)
+        vibrance::set(it.key().toStdString(), toDriver(std::clamp(it->toInt(), -100, 100)));
+}
+
+QString Displays::mainDisplay() const
+{
+    for (const QVariant &display : m_displays) {
+        if (display.toMap()["main"].toBool())
+            return display.toMap()["name"].toString();
+    }
+    return {};
 }

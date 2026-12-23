@@ -11,6 +11,14 @@
 
 using Environment = QMap<QString, QString>;
 
+// What some settings depend on
+struct Computer {
+    struct Card { QString name, uuid, pciId; }; // PCI id: vendor:device
+    int architecture = 0; // the newest, NVML_DEVICE_ARCH_*
+    QList<Card> cards {};
+    bool gamescope = false;
+};
+
 class Profiles : public QObject {
     Q_OBJECT
     // Counts up with every change, for bindings on value() and isOwn()
@@ -24,7 +32,7 @@ class Profiles : public QObject {
 public:
     static constexpr const char *kGlobal = "global";
 
-    explicit Profiles(int gpuArchitecture, QObject *parent = nullptr);
+    explicit Profiles(const Computer &computer, QObject *parent = nullptr);
 
     int revision() const { return m_revision; }
     QVariantList groups() const { return m_groups; }
@@ -36,7 +44,7 @@ public:
 
     // The value that applies: of the program, for all games, or the default
     Q_INVOKABLE QVariant value(const QString &profile, const QString &key) const;
-    // A Windows profile may include values with no local control. Never export them to a game.
+    // What the profile of this game has on Windows, if that was imported
     Q_INVOKABLE QString reference(const QString &profile, const QString &key) const;
     Q_INVOKABLE bool isOwn(const QString &profile, const QString &key) const;
     Q_INVOKABLE int ownCount(const QString &profile) const;
@@ -48,6 +56,9 @@ public:
     Q_INVOKABLE void removeProgram(const QString &profile);
     // Settings of this profile that only arrive with the launch command
     Q_INVOKABLE QStringList launchSettings(const QString &profile) const;
+
+    // The display that games start on, a connector such as DP-1
+    void setMainDisplay(const QString &connector);
 
     // For the files, and for tests
     Environment environment(const QString &profile, bool sessionOnly = false) const;
@@ -69,6 +80,8 @@ private:
     bool installLayer();
     void removeLayer();
 
+    const Computer m_computer;
+    QString m_mainDisplay;
     QJsonObject m_windows;
     QVariantList m_groups;
     QMap<QString, QVariantMap> m_settings; // by key

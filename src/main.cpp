@@ -1,4 +1,5 @@
 #include "backend.h"
+#include "displays.h"
 
 #include <QCommandLineParser>
 #include <QGuiApplication>
@@ -10,6 +11,12 @@ Q_IMPORT_QML_PLUGIN(NvappPlugin)
 
 int main(int argc, char **argv)
 {
+    // At login. Needs no window, and must not wait for the desktop.
+    if (argc == 2 && !qstrcmp(argv[1], "--restore-vibrance")) {
+        Displays::restoreVibrance();
+        return 0;
+    }
+
     QGuiApplication app(argc, argv);
     app.setApplicationName("nvapp");
     app.setOrganizationName("nvapp");

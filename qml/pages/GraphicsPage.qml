@@ -296,8 +296,7 @@ Item {
 
         Label {
             width: parent.width
-            text: "Select a setting name for details. Windows values are shown for reference only. "
-                  + "Restart the game to use all changes."
+            text: "Select a setting name for details. Restart the game to use all changes."
             font.pixelSize: Theme.small
             color: Theme.text2
         }

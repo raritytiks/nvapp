@@ -28,9 +28,13 @@ void registerBackend(QQmlApplicationEngine &engine)
     auto *gpu = new Gpu(&engine);
     constexpr const char *uri = "Nvapp.Backend";
     qmlRegisterSingletonInstance(uri, 1, 0, "Gpu", gpu);
-    qmlRegisterSingletonInstance(uri, 1, 0, "Profiles", new Profiles(gpu->architecture(), &engine));
+    auto *profiles = new Profiles(gpu->computer(), &engine);
+    auto *displays = new Displays(&engine);
+    QObject::connect(displays, &Displays::changed, profiles,
+                     [=] { profiles->setMainDisplay(displays->mainDisplay()); });
+    qmlRegisterSingletonInstance(uri, 1, 0, "Profiles", profiles);
     qmlRegisterSingletonInstance(uri, 1, 0, "Games", new Games(&engine));
-    qmlRegisterSingletonInstance(uri, 1, 0, "Displays", new Displays(&engine));
+    qmlRegisterSingletonInstance(uri, 1, 0, "Displays", displays);
     qmlRegisterSingletonInstance(uri, 1, 0, "Driver", new Driver(gpu->driverVersion(), &engine));
     engine.addImageProvider("icon", new IconProvider);
 }

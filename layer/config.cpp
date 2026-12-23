@@ -61,9 +61,11 @@ void assign(Settings &s, const std::string &key, const std::string &value)
                   : value == "fast"     ? VSync::Fast
                   : value == "adaptive" ? VSync::Adaptive
                                         : VSync::App;
-    } else if (key == "fps_limit") {
+    } else if (key == "fps_limit" || key == "background_fps") {
         const int limit = number(value, 0, 1000);
-        s.fpsLimit = limit < 10 ? 0 : limit;
+        (key == "fps_limit" ? s.fpsLimit : s.backgroundFps) = limit < 10 ? 0 : limit;
+    } else if (key == "transparency_aa") {
+        s.transparencyAA = number(value, 0, 8);
     } else if (key == "anisotropy") {
         s.anisotropy = number(value, 0, 16);
     } else if (key == "power") {

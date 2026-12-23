@@ -173,6 +173,21 @@ Page {
                 }
             }
             Entry {
+                visible: card.display.vibrance !== undefined
+                height: visible ? implicitHeight || 86 : 0
+                title: "Digital vibrance"
+                text: "Stronger or paler colors on the whole display, not only in games. Set again at every login."
+                last: card.display.brightness < 0
+                ValueSlider {
+                    from: -Displays.vibranceLimit; to: Displays.vibranceLimit
+                    unit: "%"
+                    signed: true
+                    value: card.display.vibrance ?? 0
+                    Accessible.name: "Digital vibrance"
+                    onPicked: v => Displays.setVibrance(card.display.name, v)
+                }
+            }
+            Entry {
                 visible: card.display.brightness >= 0
                 height: visible ? 72 : 0
                 title: "Brightness"

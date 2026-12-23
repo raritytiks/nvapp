@@ -34,6 +34,7 @@ struct GpuStatus {
 struct GpuInfo {
     std::string name;
     std::string uuid;
+    std::string pciId;        // vendor:device
     std::string vbios;
     int architecture = 0;     // NVML_DEVICE_ARCH_*
     int maxCoreClock = 0;

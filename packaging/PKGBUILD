@@ -7,7 +7,8 @@ arch=(x86_64)
 license=(MIT)
 depends=(qt6-declarative qt6-svg polkit nvidia-utils hicolor-icon-theme)
 makedepends=(cmake ninja vulkan-headers vulkan-icd-loader)
-optdepends=("libkscreen: display settings on KDE Plasma")
+optdepends=("libkscreen: display settings on KDE Plasma"
+            "gamescope: DSR and image scaling")
 options=(!debug)
 
 build() {
