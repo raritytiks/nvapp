@@ -1,8 +1,8 @@
 #include "backend.h"
 #include "displays.h"
 
+#include <QApplication>
 #include <QCommandLineParser>
-#include <QGuiApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlExtensionPlugin>
@@ -17,7 +17,8 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    QGuiApplication app(argc, argv);
+    // The file dialog is a widget, QGuiApplication is not enough for it
+    QApplication app(argc, argv);
     app.setApplicationName("nvapp");
     app.setOrganizationName("nvapp");
     app.setApplicationDisplayName("nvapp");
