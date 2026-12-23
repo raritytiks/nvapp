@@ -5,7 +5,7 @@ offers and what is scattered over environment variables, config files and comman
 latency mode, frame rate limit, V-Sync, DLSS overrides, displays, power and clocks. For all games, or for each
 game on its own.
 
-![Settings for all games, with low latency mode set to Ultra](docs/graphics.png)
+![Example game profile in Graphics with Ultra low latency, a 144 FPS limit and the Show Legacy Settings button](docs/graphics.png)
 
 > [!IMPORTANT]
 > **nvapp has only been tested on a GeForce RTX 3090**, on one computer. Other cards should work, but nobody has
@@ -26,7 +26,7 @@ nvapp is an independent project. It is not made, supported or approved by NVIDIA
 | **Performance** | Live charts, power limit, temperature target, clock offsets, fan speed. Can be applied at every start |
 | **Driver** | Installed and available version, what is new |
 
-![Live charts and tuning](docs/performance.png)
+![Performance showing two minutes of GPU activity and controls for power, temperature, clocks and fan speed](docs/performance.png)
 
 ## Does low latency mode work?
 
