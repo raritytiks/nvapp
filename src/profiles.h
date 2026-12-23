@@ -44,6 +44,7 @@ public:
     Q_INVOKABLE void reset(const QString &profile, const QString &key);
     Q_INVOKABLE void resetAll(const QString &profile);
     Q_INVOKABLE QString addProgram(const QUrl &file); // returns the id of the profile
+    Q_INVOKABLE QString browseProgram(); // opens the system file dialog, returns the id of the profile
     Q_INVOKABLE void removeProgram(const QString &profile);
     // Settings of this profile that only arrive with the launch command
     Q_INVOKABLE QStringList launchSettings(const QString &profile) const;

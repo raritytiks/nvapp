@@ -11,7 +11,7 @@ endif()
 add_compile_options(-Wall -Wextra -ffile-prefix-map=${CMAKE_SOURCE_DIR}=. -ffile-prefix-map=${CMAKE_BINARY_DIR}=build)
 
 include(GNUInstallDirs)
-find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickDialogs2 QuickTemplates2 Svg Test)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickDialogs2 QuickTemplates2 Svg Widgets Test)
 find_package(Vulkan REQUIRED)
 qt_standard_project_setup(REQUIRES 6.8)
 
@@ -20,7 +20,7 @@ set(NVAPP_LIBDIR ${CMAKE_INSTALL_FULL_LIBDIR}/nvapp)
 # --- Vulkan layer, loaded into games. The runtime library of C++ is linked in,
 # games bring their own version of it.
 function(add_layer name)
-  add_library(${name} MODULE layer/layer.cpp layer/config.cpp)
+  add_library(${name} MODULE layer/layer.cpp layer/config.cpp layer/focus.cpp)
   target_include_directories(${name} PRIVATE ${Vulkan_INCLUDE_DIRS})
   target_compile_options(${name} PRIVATE -fvisibility=hidden -Wno-missing-field-initializers ${ARGN})
   target_link_options(${name} PRIVATE -static-libstdc++ -static-libgcc -Wl,--no-undefined ${ARGN})
@@ -62,7 +62,7 @@ qt_add_qml_module(nvapp-ui
   SOURCES
     src/backend.cpp src/backend.h src/displays.cpp src/displays.h src/driver.cpp src/driver.h
     src/games.cpp src/games.h src/gpu.cpp src/gpu.h src/items.cpp src/items.h src/nvml.cpp src/nvml.h
-    src/paths.cpp src/paths.h src/profiles.cpp src/profiles.h
+    src/paths.cpp src/paths.h src/profiles.cpp src/profiles.h src/vibrance.cpp src/vibrance.h
   NO_LINT
 )
 target_include_directories(nvapp-ui PUBLIC src)
@@ -75,7 +75,7 @@ set_source_files_properties(data/nvapp.svg PROPERTIES QT_RESOURCE_ALIAS icon.svg
 qt_add_resources(nvapp-ui icons PREFIX /nvapp FILES ${ICONS} data/nvapp.svg)
 target_compile_definitions(nvapp-ui PUBLIC NVAPP_VERSION="${PROJECT_VERSION}"
                                                NVAPP_LIBDIR="${NVAPP_LIBDIR}")
-target_link_libraries(nvapp-ui PUBLIC Qt6::Quick Qt6::QuickDialogs2 Qt6::QuickTemplates2 Qt6::Svg ${CMAKE_DL_LIBS})
+target_link_libraries(nvapp-ui PUBLIC Qt6::Quick Qt6::QuickDialogs2 Qt6::QuickTemplates2 Qt6::Svg Qt6::Widgets ${CMAKE_DL_LIBS})
 
 qt_add_executable(nvapp src/main.cpp)
 target_link_libraries(nvapp PRIVATE nvapp-ui nvapp-uiplugin)
@@ -87,6 +87,20 @@ target_link_libraries(uishots PRIVATE nvapp-ui nvapp-uiplugin Qt6::Test)
 add_executable(layertest EXCLUDE_FROM_ALL tests/layertest.cpp)
 target_link_libraries(layertest PRIVATE Vulkan::Vulkan)
 target_compile_options(layertest PRIVATE -Wno-missing-field-initializers)
+find_program(GLSLC glslc)
+if(GLSLC)
+  foreach(shader cutout.vert cutout.frag)
+    add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/shaders/${shader}.inc
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/shaders
+      COMMAND ${GLSLC} -mfmt=c -o ${CMAKE_BINARY_DIR}/shaders/${shader}.inc ${CMAKE_SOURCE_DIR}/tests/${shader}
+      DEPENDS tests/${shader})
+    list(APPEND SHADERS ${CMAKE_BINARY_DIR}/shaders/${shader}.inc)
+  endforeach()
+  add_executable(cutouttest EXCLUDE_FROM_ALL tests/cutouttest.cpp ${SHADERS})
+  target_include_directories(cutouttest PRIVATE ${CMAKE_BINARY_DIR}/shaders)
+  target_link_libraries(cutouttest PRIVATE Vulkan::Vulkan)
+  target_compile_options(cutouttest PRIVATE -Wno-missing-field-initializers)
+endif()
 qt_add_executable(unittest tests/unittest.cpp layer/config.cpp)
 target_link_libraries(unittest PRIVATE nvapp-ui nvapp-uiplugin Qt6::Test)
 add_test(NAME unittest COMMAND unittest)

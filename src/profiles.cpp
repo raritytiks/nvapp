@@ -5,6 +5,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -378,6 +379,12 @@ QString Profiles::addProgram(const QUrl &file)
         touch();
     }
     return id;
+}
+
+QString Profiles::browseProgram()
+{
+    const QString file = QFileDialog::getOpenFileName(nullptr, QStringLiteral("Choose the program file of a game"));
+    return file.isEmpty() ? QString() : addProgram(QUrl::fromLocalFile(file));
 }
 
 void Profiles::removeProgram(const QString &profile)

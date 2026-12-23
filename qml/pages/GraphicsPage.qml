@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Dialogs
 import QtQuick.Templates as T
 import Nvapp
 import Nvapp.Backend
@@ -19,15 +18,6 @@ Item {
         Profiles.revision
         const fixed = Displays.displays.length && Displays.displays.every(d => d.vrr === "never")
         return Profiles.launchSettings(profile).filter(s => !(fixed && s === "Monitor Technology"))
-    }
-
-    FileDialog {
-        id: dialog
-        title: "Choose the program file of a game"
-        onAccepted: {
-            const id = Profiles.addProgram(selectedFile)
-            if (id) page.profile = id
-        }
     }
 
     // All games, and each game
@@ -125,7 +115,10 @@ Item {
             anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 14 }
             iconName: "plus"
             text: "Add a program"
-            onClicked: dialog.open()
+            onClicked: {
+                const id = Profiles.browseProgram()
+                if (id) page.profile = id
+            }
         }
     }
 
