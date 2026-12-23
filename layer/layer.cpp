@@ -13,6 +13,7 @@
 
 #include "config.h"
 #include "session.h"
+#include "sampler.h"
 
 #include <vulkan/vk_layer.h>
 #include <vulkan/vulkan.h>
@@ -514,10 +515,10 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physical,
     const Settings config = settings().get();
     bool reflex = false, presentWait = false;
     VkResult result = VK_ERROR_INITIALIZATION_FAILED;
-    if (config.active && config.lowLatency != LowLatency::Off) {
+    if (config.active && (config.lowLatency != LowLatency::Off || config.wantsBoost())) {
         VkDeviceCreateInfo extended = *info;
         DeviceRequest request;
-        if (request.prepare(instance, physical, extended, wantsReflex(config))) {
+        if (request.prepare(instance, physical, extended, wantsReflex(config) || config.wantsBoost())) {
             link->u.pLayerInfo = layerInfo->pNext;
             result = create(physical, &extended, allocator, out);
             if (result == VK_SUCCESS) {
@@ -868,9 +869,10 @@ VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPresentInf
     }
 
     const bool reflexWanted = wantsReflex(config) && s->reflex;
-    const bool boost = config.lowLatency == LowLatency::Boost;
+    const bool boost = config.wantsBoost();
     const bool drive = reflexWanted && !s->gameReflex && info->swapchainCount == 1;
-    if (s->reflex && (reflexWanted || s->reflexOn))
+    // NV_low_latency2 permits a power hint independently of lowLatencyMode.
+    if (s->reflex && (reflexWanted || s->reflexOn || boost || s->boost))
         updateSleepMode(device, handle, *s, reflexWanted, boost,
                         reflexWanted ? config.fpsLimit : 0);
 
@@ -982,17 +984,22 @@ VKAPI_ATTR VkResult VKAPI_CALL SetLatencySleepModeNV(VkDevice handle, VkSwapchai
     Device *device = findDevice(handle);
     const Settings config = settings().get();
     Swapchain *s = device->find(swapchain);
-    if (!s || !s->reflex || !info || !wantsReflex(config))
+    if (!s || !s->reflex || !info || (!wantsReflex(config) && !config.wantsBoost()))
         return device->setSleepMode(handle, swapchain, info);
 
     VkLatencySleepModeInfoNV changed = *info;
+    changed.lowLatencyBoost = info->lowLatencyBoost || config.wantsBoost();
+    if (!wantsReflex(config)) {
+        // Preserve the game's own timing when only the power hint is requested.
+        s->boost = config.wantsBoost();
+        return device->setSleepMode(handle, swapchain, &changed);
+    }
     changed.lowLatencyMode = VK_TRUE;
-    changed.lowLatencyBoost = info->lowLatencyBoost || config.lowLatency == LowLatency::Boost;
     if (config.fpsLimit)
         changed.minimumIntervalUs =
             std::max(info->minimumIntervalUs, uint32_t(1'000'000 / config.fpsLimit));
     s->reflexOn = true;
-    s->boost = config.lowLatency == LowLatency::Boost;
+    s->boost = config.wantsBoost();
     s->intervalFps = config.fpsLimit;
     return device->setSleepMode(handle, swapchain, &changed);
 }
@@ -1022,17 +1029,7 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateSampler(VkDevice handle, const VkSamplerCre
 {
     Device *device = findDevice(handle);
     const Settings config = settings().get();
-    // Only textures with mipmaps profit. Shadow maps and lookup tables must stay
-    // as they are.
-    const bool texture = info->mipmapMode == VK_SAMPLER_MIPMAP_MODE_LINEAR
-                         && info->minFilter == VK_FILTER_LINEAR
-                         && info->magFilter == VK_FILTER_LINEAR && info->maxLod > 0
-                         && !info->compareEnable && !info->unnormalizedCoordinates;
-    if (!config.active || config.anisotropy < 2 || !device->anisotropy || !texture)
-        return device->createSampler(handle, info, allocator, out);
-    VkSamplerCreateInfo changed = *info;
-    changed.anisotropyEnable = VK_TRUE;
-    changed.maxAnisotropy = std::min(float(config.anisotropy), device->maxAnisotropy);
+    const auto changed = textureSampler(*info, config, device->anisotropy, device->maxAnisotropy);
     return device->createSampler(handle, &changed, allocator, out);
 }
 

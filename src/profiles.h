@@ -36,6 +36,8 @@ public:
 
     // The value that applies: of the program, for all games, or the default
     Q_INVOKABLE QVariant value(const QString &profile, const QString &key) const;
+    // A Windows profile may include values with no local control. Never export them to a game.
+    Q_INVOKABLE QString reference(const QString &profile, const QString &key) const;
     Q_INVOKABLE bool isOwn(const QString &profile, const QString &key) const;
     Q_INVOKABLE int ownCount(const QString &profile) const;
     Q_INVOKABLE void set(const QString &profile, const QString &key, const QVariant &value);
@@ -66,6 +68,7 @@ private:
     bool installLayer();
     void removeLayer();
 
+    QJsonObject m_windows;
     QVariantList m_groups;
     QMap<QString, QVariantMap> m_settings; // by key
     QMap<QString, QVariantMap> m_values;   // by profile, then key

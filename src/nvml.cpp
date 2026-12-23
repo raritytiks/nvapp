@@ -7,6 +7,7 @@ namespace {
 
 using Device = void *;
 
+struct PowerMizerModes { unsigned currentMode, mode, supportedPowerMizerModes; };
 struct Utilization { unsigned gpu, memory; };
 struct Memory { unsigned long long total, free, used; };
 struct ClockOffset {
@@ -61,6 +62,7 @@ struct Nvml::Api {
     NVML(int, nvmlDeviceGetMinMaxFanSpeed, Device, unsigned *, unsigned *);
     NVML(int, nvmlDeviceGetFanControlPolicy_v2, Device, unsigned, unsigned *);
     NVML(int, nvmlDeviceGetTargetFanSpeed, Device, unsigned, unsigned *);
+    NVML(int, nvmlDeviceGetPowerMizerMode_v1, Device, PowerMizerModes *);
     NVML(int, nvmlDeviceGetPerformanceState, Device, int *);
     NVML(int, nvmlDeviceGetCurrPcieLinkGeneration, Device, unsigned *);
     NVML(int, nvmlDeviceGetCurrPcieLinkWidth, Device, unsigned *);
@@ -108,6 +110,7 @@ struct Nvml::Api {
         LOAD(nvmlDeviceGetMinMaxFanSpeed);
         LOAD(nvmlDeviceGetFanControlPolicy_v2);
         LOAD(nvmlDeviceGetTargetFanSpeed);
+        LOAD(nvmlDeviceGetPowerMizerMode_v1);
         LOAD(nvmlDeviceGetPerformanceState);
         LOAD(nvmlDeviceGetCurrPcieLinkGeneration);
         LOAD(nvmlDeviceGetCurrPcieLinkWidth);
@@ -245,6 +248,9 @@ GpuStatus Nvml::status(int index) const
         s.fan = int(fan);
     if (int state = 0; call(m_api->nvmlDeviceGetPerformanceState, d, &state) && state <= 15)
         s.performanceState = state;
+    PowerMizerModes modes {};
+    if (call(m_api->nvmlDeviceGetPowerMizerMode_v1, d, &modes) && modes.currentMode < 4)
+        s.powerMizer = int(modes.currentMode);
     s.pcieGeneration = value(m_api->nvmlDeviceGetCurrPcieLinkGeneration, d);
     s.pcieWidth = value(m_api->nvmlDeviceGetCurrPcieLinkWidth, d);
     if (unsigned long long reasons = 0;

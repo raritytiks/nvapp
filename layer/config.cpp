@@ -65,6 +65,16 @@ void assign(Settings &s, const std::string &key, const std::string &value)
         s.fpsLimit = limit < 10 ? 0 : limit;
     } else if (key == "anisotropy") {
         s.anisotropy = number(value, 0, 16);
+    } else if (key == "power") {
+        s.preferPerformance = value == "max";
+    } else if (key == "texture_quality") {
+        s.anisotropyCap = value == "highPerformance" ? 2 : value == "performance" ? 4 : 0;
+    } else if (key == "negative_lod") {
+        s.clampNegativeLod = value == "clamp";
+    } else if (key == "sample_optimization") {
+        s.sampleOptimization = value == "on";
+    } else if (key == "trilinear_optimization") {
+        s.trilinearOptimization = value == "on";
     }
 }
 

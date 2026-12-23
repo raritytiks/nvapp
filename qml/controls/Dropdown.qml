@@ -6,6 +6,7 @@ T.ComboBox {
     id: control
     property var options: []
     property var value
+    property bool emphasis: false
     signal picked(var value)
 
     readonly property int at: options.findIndex(o => o.value === value)
@@ -20,7 +21,9 @@ T.ComboBox {
     onActivated: index => { if (options[index].value !== value) picked(options[index].value) }
 
     contentItem: Label {
-        leftPadding: 12
+        leftPadding: control.flat ? 0 : 12
+        font.weight: control.emphasis ? Font.DemiBold : Font.Normal
+        color: control.flat && !control.emphasis ? Theme.tableValue : Theme.text
         rightPadding: 32
         text: control.displayText
         verticalAlignment: Text.AlignVCenter
@@ -30,12 +33,13 @@ T.ComboBox {
     indicator: Icon {
         x: control.width - width - 10
         y: (control.height - height) / 2
-        name: "chevron"
+        name: control.flat ? "down" : "chevron"
+        color: control.flat ? Theme.tableValue : Theme.text2
         size: 18
     }
     background: Rectangle {
         radius: 8
-        color: control.hovered || control.popup.visible ? Theme.pressed : Theme.raised
+        color: control.flat ? "transparent" : control.hovered || control.popup.visible ? Theme.pressed : Theme.raised
         FocusRing { target: control }
     }
     delegate: T.ItemDelegate {
@@ -77,10 +81,11 @@ T.ComboBox {
     }
     popup: T.Popup {
         readonly property bool detailed: control.options.some(o => o.text)
-        y: control.height + 6
+        margins: 8
+        y: control.height + 4
         width: Math.max(control.width, detailed ? 320 : 0)
         x: control.width - width
-        height: Math.min(list.contentHeight + 12, 420)
+        height: Math.min(list.contentHeight + 12, 420, control.Window.height - 16)
         padding: 6
         contentItem: ListView {
             id: list

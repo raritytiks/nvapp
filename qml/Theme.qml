@@ -21,6 +21,11 @@ QtObject {
     readonly property color text2: dark ? "#a3ada8" : "#55605a"
     readonly property color text3: dark ? "#7f8a85" : "#6d7872"
 
+    readonly property color table: dark ? "#191919" : "#ffffff"
+    readonly property color tableHover: dark ? "#232323" : "#edf1ea"
+    readonly property color tableLine: dark ? "#252525" : "#e2e4e0"
+    readonly property color tableValue: dark ? "#cecece" : "#444844"
+
     // Accent for fills with text on it, for text and icons, and for lines in charts
     readonly property color accent: dark ? "#8fd13c" : "#3f7d0c"
     readonly property color accentHover: dark ? "#a2de55" : "#4b8f13"

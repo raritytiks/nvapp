@@ -33,6 +33,12 @@ struct Entry {
                {"reason", ""}, {"globalOnly", false}, {"launch", false},
                {"session", false}};
     }
+    Entry &readOnly()
+    {
+        map["type"] = "reference";
+        map["available"] = false;
+        return *this;
+    }
     Entry &choice(const QVariantList &options)
     {
         map["type"] = "choice";
@@ -104,13 +110,14 @@ Profiles::Profiles(int architecture, QObject *parent) : QObject(parent)
         QVariantList list;
         for (const Entry &entry : entries) {
             list << entry.map;
-            m_settings[entry.map["key"].toString()] = entry.map;
+            if (entry.map["type"] != "reference")
+                m_settings[entry.map["key"].toString()] = entry.map;
         }
         m_groups << QVariantMap {{"title", title}, {"settings", list}};
     };
 
-    group("Latency and frame rate", {
-        Entry("lowLatency", "Low latency mode",
+    group("Driver Settings", {
+        Entry("lowLatency", "Low Latency Mode",
               "Keeps frames from piling up before the graphics card, so the picture follows your "
               "input sooner. Works in Vulkan and DirectX games.")
             .choice({option("off", "Off", "The game decides how many frames it prepares."),
@@ -121,30 +128,77 @@ Profiles::Profiles(int architecture, QObject *parent) : QObject(parent)
                      option("boost", "Ultra + Boost",
                             "Like Ultra, and the card keeps high clocks when the processor is "
                             "the limit. Uses more power.")}),
-        Entry("fpsLimit", "Max frame rate",
-              "Limits the frame rate. Saves power and heat, and a limit slightly below the "
-              "refresh rate of a G-SYNC display avoids V-Sync delay.")
+        Entry("cudaFallback", "CUDA Memory Fallback",
+              "nvapp cannot change the CUDA system memory fallback policy.").readOnly(),
+        Entry("dsr", "DSR - Factors", "Virtual display resolutions are managed outside nvapp.").readOnly(),
+        Entry("gpuAssignment", "GPU App Assignment",
+              "The graphics card detected by nvapp. Applications can select their own device.").readOnly(),
+        Entry("imageScaling", "Image Scaling",
+              "NVIDIA Image Scaling is separate from the sharpening control below.").readOnly(),
+        Entry("fpsLimit", "Max Frame Rate",
+              "Caps FPS in the Vulkan layer. Off leaves any in-game or Steam limit in place.")
             .slider(29, 360, 1, "Off", "FPS"),
-        Entry("vsync", "V-Sync",
-              "Matches frames to the refresh of the display. Removes tearing, costs latency.")
-            .choice({option("app", "Game setting"), option("on", "On", "No tearing."),
-                     option("off", "Off", "Lowest latency, the picture can tear."),
-                     option("fast", "Fast",
-                            "Only the newest frame is shown. No tearing, low latency at high "
-                            "frame rates."),
-                     option("adaptive", "Adaptive",
-                            "On, but late frames are shown at once instead of waiting.")}),
-        Entry("gsync", "G-SYNC in games",
-              "Lets a game control the refresh rate. The display itself is set up under Display.")
-            .choice({option("app", "Allowed"), option("off", "Blocked")})
+        Entry("gsync", "Monitor Technology",
+              "Fixed Refresh requests no variable refresh in NVIDIA OpenGL games with nvapp-run. "
+              "On Wayland, the compositor controls the display. See Display for its current policy.")
+            .choice({option("app", "G-SYNC allowed"), option("off", "Fixed Refresh")})
             .launch(),
+        Entry("gdi", "OpenGL GDI Compatibility",
+              "GDI is a Windows graphics interface. This option has no native Linux equivalent.").readOnly(),
+        Entry("power", "Power Management Mode",
+              "Requests a performance boost for this game via VK_NV_low_latency2 on supported swapchains. "
+              "It can use more power. This leaves the system PowerMizer policy and clock limits alone.")
+            .choice({option("normal", "Normal"), option("max", "Prefer maximum performance")}),
+        Entry("vibrance", "RTX Dynamic Vibrance",
+              "nvapp has no RTX Dynamic Vibrance filter.").readOnly(),
+        Entry("rtxHdr", "RTX HDR",
+              "RTX HDR converts SDR games. The monitor HDR switch on Display is separate.").readOnly(),
+        Entry("vsync", "Vertical Sync",
+              "Controls the Vulkan presentation mode. Use 3D app setting lets the game or its launch options decide.")
+            .choice({option("app", "Use 3D app setting"), option("on", "On", "No tearing."),
+                     option("off", "Off", "Lowest latency, the picture can tear."),
+                     option("fast", "Fast", "Only the newest completed frame is shown."),
+                     option("adaptive", "Adaptive", "Late frames can be shown without waiting.")}),
+        Entry("vrss", "Virtual Reality – Variable Rate Super Sampling",
+              "nvapp has no VRSS override.").readOnly(),
+        Entry("presentMethod", "Vulkan/OpenGL Present Method",
+              "Windows presentation options do not control the Linux compositor.").readOnly(),
+    });
+
+    group("Legacy Settings", {
+        Entry("anisotropy", "Anisotropic Filtering",
+              "Keeps textures sharp at shallow angles. An explicit level takes priority over filtering optimizations.")
+            .choice({option(0, "Application-controlled"), option(2, "2x"), option(4, "4x"),
+                     option(8, "8x"), option(16, "16x")}),
+        Entry("fxaa", "Antialiasing - FXAA",
+              "Off blocks driver FXAA in native OpenGL. Steam games need nvapp-run for this option. "
+              "It has no effect on Vulkan, DXVK or the game's own post-processing.")
+            .choice({option("app", "Driver default"), option("off", "Off")}).launch(),
+        Entry("transparencyAA", "Antialiasing - Transparency",
+              "nvapp cannot force transparency antialiasing.").readOnly(),
+        Entry("backgroundFps", "Background Application Max Frame Rate",
+              "The Vulkan layer cannot reliably identify background windows on Wayland.").readOnly(),
+        Entry("mfaa", "Multi-Frame Sampled AA (MFAA)",
+              "nvapp cannot force MFAA.").readOnly(),
+        Entry("sampleOptimization", "Texture Filtering - Anisotropic Sample Optimization",
+              "nvapp can cap application-requested anisotropy at 4x on eligible Vulkan textures. "
+              "This is an approximation of the Windows setting.")
+            .choice({option("off", "Off"), option("on", "On")}),
+        Entry("negativeLod", "Texture Filtering - Negative LOD Bias",
+              "Clamp prevents a negative mip bias on eligible Vulkan texture samplers, reducing shimmer.")
+            .choice({option("allow", "Allow"), option("clamp", "Clamp")}),
+        Entry("textureQuality", "Texture Filtering - Quality",
+              "Vulkan approximation. High performance caps application-requested anisotropy at 2x, "
+              "Performance at 4x. Quality leaves the application in control. Explicit anisotropy wins.")
+            .choice({option("quality", "Quality"), option("performance", "Performance"),
+                     option("highPerformance", "High performance")}),
+        Entry("trilinear", "Texture Filtering - Trilinear Optimization",
+              "On selects the nearest mip level for eligible Vulkan textures. This can cause visible transitions. "
+              "Off preserves the game's filtering.")
+            .choice({option("off", "Off"), option("on", "On")}),
     });
 
     group("Image quality", {
-        Entry("anisotropy", "Anisotropic filtering",
-              "Keeps textures sharp that are seen at a flat angle, such as roads and floors.")
-            .choice({option(0, "Game setting"), option(2, "2x"), option(4, "4x"), option(8, "8x"),
-                     option(16, "16x")}),
         Entry("sharpening", "Image sharpening",
               "The driver sharpens the finished picture. Useful together with a lower render "
               "resolution.")
@@ -230,6 +284,11 @@ QVariant Profiles::value(const QString &profile, const QString &key) const
     return defaultValue(key);
 }
 
+QString Profiles::reference(const QString &profile, const QString &key) const
+{
+    return m_windows.value(profile).toObject().value(key).toString();
+}
+
 bool Profiles::isOwn(const QString &profile, const QString &key) const
 {
     return m_values.value(profile).contains(key);
@@ -242,7 +301,9 @@ int Profiles::ownCount(const QString &profile) const
 
 void Profiles::set(const QString &profile, const QString &key, const QVariant &value)
 {
-    if (!m_settings.contains(key) || this->value(profile, key) == value)
+    if (!m_settings.contains(key) || !m_settings[key]["available"].toBool()
+        || (profile != kGlobal && m_settings[key]["globalOnly"].toBool())
+        || ((profile == kGlobal || isOwn(profile, key)) && this->value(profile, key) == value))
         return;
     // For all games the default needs no entry. For one game it does, it may
     // differ from the setting for all.
@@ -335,6 +396,7 @@ void Profiles::load()
         return;
     const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
     m_enabled = root["enabled"].toBool();
+    m_windows = root["windowsReference"].toObject();
     const QJsonObject profiles = root["profiles"].toObject();
     for (auto it = profiles.begin(); it != profiles.end(); ++it) {
         const QVariantMap values = it->toObject().toVariantMap();
@@ -360,7 +422,9 @@ void Profiles::save()
     }
     for (auto it = m_names.begin(); it != m_names.end(); ++it)
         names[it.key()] = it.value();
-    const QJsonObject root {{"enabled", m_enabled}, {"profiles", profiles}, {"programs", names}};
+    QJsonObject root {{"enabled", m_enabled}, {"profiles", profiles}, {"programs", names}};
+    if (!m_windows.isEmpty())
+        root["windowsReference"] = m_windows;
     QString error;
     write(paths::config() + "/settings.json", QJsonDocument(root).toJson(), &error);
     setError(error);
@@ -394,6 +458,8 @@ Environment Profiles::environment(const QString &profile, bool sessionOnly) cons
         env["__GL_SHARPEN_ENABLE"] = "1";
         env["__GL_SHARPEN_VALUE"] = QString::number(amount);
     }
+    if (get("fxaa") == "off")
+        env["__GL_ALLOW_FXAA_USAGE"] = "0";
     flag("threaded", "__GL_THREADED_OPTIMIZATIONS");
     if (get("indicator") == "on")
         env["__GL_SHOW_GRAPHICS_OSD"] = "1";
@@ -421,14 +487,18 @@ Environment Profiles::environment(const QString &profile, bool sessionOnly) cons
 
 QByteArray Profiles::layerConfig() const
 {
-    static const QList<QPair<const char *, const char *>> keys = {
-        {"lowLatency", "low_latency"}, {"fpsLimit", "fps_limit"}, {"vsync", "vsync"},
-        {"anisotropy", "anisotropy"}};
+    // Keep existing global sections stable when adding opt-in controls for one game.
+    struct Field { const char *key, *name; bool writeDefault = false; };
+    static constexpr Field keys[] = {
+        {"lowLatency", "low_latency", true}, {"fpsLimit", "fps_limit", true},
+        {"vsync", "vsync", true}, {"anisotropy", "anisotropy", true}, {"power", "power"},
+        {"sampleOptimization", "sample_optimization"}, {"negativeLod", "negative_lod"},
+        {"textureQuality", "texture_quality"}, {"trilinear", "trilinear_optimization"}};
     QByteArray out = "# Written by nvapp\n";
     const auto section = [&](const QString &profile) {
         out += "\n[" + profile.toUtf8() + "]\n";
-        for (const auto &[key, name] : keys) {
-            if (profile == kGlobal || isOwn(profile, key))
+        for (const auto &[key, name, writeDefault] : keys) {
+            if (isOwn(profile, key) || (profile == kGlobal && writeDefault))
                 out += QByteArray(name) + "=" + value(profile, key).toString().toUtf8() + "\n";
         }
     };
@@ -466,6 +536,8 @@ QByteArray Profiles::driverProfiles() const
             add("GLSharpenEnable", amount > 0);
             add("GLSharpenValue", amount);
         }
+        if (relevant("fxaa"))
+            add("GLAllowFXAAUsage", value(profile, "fxaa").toString() != "off");
         if (relevant("threaded"))
             add("GLThreadedOptimizations", value(profile, "threaded").toString() == "on");
         if (relevant("indicator"))

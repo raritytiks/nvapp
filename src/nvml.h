@@ -25,6 +25,7 @@ struct GpuStatus {
     int memoryClock = 0;
     int fan = -1;             // %, -1 without a fan
     int performanceState = -1;
+    int powerMizer = -1;
     int pcieGeneration = 0;
     int pcieWidth = 0;
     uint64_t throttleReasons = 0;

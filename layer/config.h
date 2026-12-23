@@ -11,7 +11,14 @@ struct Settings {
     VSync vsync = VSync::App;
     int fpsLimit = 0;
     int anisotropy = 0; // 0: the game decides
+    int anisotropyCap = 0;
+    bool sampleOptimization = false;
+    bool clampNegativeLod = false;
+    bool trilinearOptimization = false;
+    bool preferPerformance = false;
     bool active = false; // false: this process is left alone
+
+    bool wantsBoost() const { return active && (preferPerformance || lowLatency == LowLatency::Boost); }
 };
 
 struct ProcessId {

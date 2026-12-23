@@ -21,6 +21,7 @@ public:
 
     Q_INVOKABLE void refresh();
     // True if the launch options of the game in Steam contain nvapp-run
+    Q_INVOKABLE QStringList launchOverrides(const QString &profile) const;
     Q_INVOKABLE bool usesRunCommand(const QString &profile) const;
 
 signals:

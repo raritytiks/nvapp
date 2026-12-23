@@ -8,6 +8,7 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QSet>
+#include <QRegularExpression>
 #include <QUrl>
 
 #include <algorithm>
@@ -196,6 +197,24 @@ void Games::refresh()
         }
     }
     emit libraryChanged();
+}
+
+// Surface only recognized switches. Never display or execute the raw Steam command.
+QStringList Games::launchOverrides(const QString &profile) const
+{
+    if (!profile.startsWith("steam:"))
+        return {};
+    const QString options = m_launch.value(profile.mid(6));
+    QStringList result;
+    static const QRegularExpression noSync(R"(\b(?:dxgi\.syncInterval|d3d9\.presentInterval)\s*=\s*0\b)");
+    static const QRegularExpression cap(R"((?:^|\s)-setfps\s+(\d+)\b)");
+    if (noSync.match(options).hasMatch())
+        result << "DXVK V-Sync off";
+    if (const auto match = cap.match(options); match.hasMatch())
+        result << "Game limit " + match.captured(1) + " FPS";
+    if (options.contains("gamemoderun"))
+        result << "GameMode";
+    return result;
 }
 
 bool Games::usesRunCommand(const QString &profile) const

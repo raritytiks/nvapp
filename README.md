@@ -83,6 +83,25 @@ nvapp-run %command%
 
 If a game misbehaves, start it with `DISABLE_NVAPP=1 %command%` to rule nvapp out.
 
+### Graphics profiles
+
+Choose **Global Settings** or a game under **Graphics**. Bold values belong to the game. Choose **Global**
+in a dropdown or the frame limit editor to inherit future global changes. Click a setting name for details.
+**Show Legacy Settings** opens the filtering and antialiasing controls.
+
+Steam launch options can still limit FPS or override V-Sync. The game header shows recognized options.
+Rows marked **Windows** display reference values from the profile and never change a Linux setting.
+
+* **Power Management Mode** requests a per-game performance boost through
+  [VK_NV_low_latency2](https://docs.vulkan.org/refpages/latest/refpages/source/VkLatencySleepModeInfoNV.html)
+  where available. Hardware clocks and the system PowerMizer policy remain under driver control.
+* **Texture Filtering** uses [Vulkan sampler settings](https://docs.vulkan.org/refpages/latest/refpages/source/VkSamplerCreateInfo.html).
+  High performance caps game-requested anisotropy at 2x, Performance and Sample Optimization at 4x.
+  An explicit filtering level takes priority. Trilinear Optimization selects the nearest mip level.
+  Only standard, linearly filtered mipmapped color textures are eligible.
+* **FXAA** can block driver FXAA in native OpenGL. **Fixed Refresh** requests that NVIDIA OpenGL disable VRR.
+  Steam games need the launch wrapper for these environment variables. Wayland display policy is set under **Display**.
+
 ## How it works
 
 **Vulkan layer.** `libVkLayer_nvapp.so` is loaded into Vulkan games. DirectX games are covered too, because DXVK and

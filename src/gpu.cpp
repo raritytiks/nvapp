@@ -122,6 +122,7 @@ void Gpu::sample()
         {"memoryClock", s.memoryClock},
         {"fan", s.fan},
         {"performanceState", s.performanceState},
+        {"powerMizer", s.powerMizer},
         {"pcie", QStringLiteral("PCIe %1.0 x%2").arg(s.pcieGeneration).arg(s.pcieWidth)},
         {"limitedBy", limitedBy(s.throttleReasons)},
     };

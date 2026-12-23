@@ -1,4 +1,5 @@
 #include "../layer/config.h"
+#include "../layer/sampler.h"
 #include "displays.h"
 #include "driver.h"
 #include "games.h"
@@ -65,6 +66,89 @@ private slots:
         const Settings exe = read(p, "", "game.exe");
         QCOMPARE(exe.lowLatency, LowLatency::Off);
         QCOMPARE(exe.anisotropy, 16);
+    }
+
+    void explicitGameSettings()
+    {
+        Profiles p(7);
+        p.set("global", "lowLatency", "boost");
+        const QString game = "steam:1234";
+        p.set(game, "lowLatency", "ultra");
+        p.set(game, "power", "max");
+        p.set(game, "fpsLimit", 0);
+        p.set(game, "vsync", "app");
+        p.set(game, "trilinear", "off");
+        p.set(game, "textureQuality", "highPerformance");
+        p.set(game, "gsync", "off");
+        p.set(game, "gdi", "on");
+        QCOMPARE(p.ownCount(game), 7);
+        QVERIFY(p.isOwn(game, "fpsLimit"));
+        QVERIFY(p.isOwn(game, "vsync"));
+        QVERIFY(!p.isOwn(game, "gdi"));
+        p.set("global", "fpsLimit", 120);
+        p.set("global", "vsync", "on");
+        p.set("global", "trilinear", "on");
+        const auto own = read(p, "1234", "game.exe");
+        QCOMPARE(own.lowLatency, LowLatency::Ultra);
+        QVERIFY(own.wantsBoost());
+        QCOMPARE(own.fpsLimit, 0);
+        QCOMPARE(own.vsync, VSync::App);
+        QCOMPARE(own.anisotropyCap, 2);
+        QVERIFY(!own.trilinearOptimization);
+        QCOMPARE(p.environment(game)["__GL_VRR_ALLOWED"], "0");
+        QVERIFY(!p.environment(game).contains("__GL_SYNC_TO_VBLANK"));
+        const auto other = read(p, "2", "other.exe");
+        QCOMPARE(other.lowLatency, LowLatency::Boost);
+        QCOMPARE(other.fpsLimit, 120);
+        QCOMPARE(other.anisotropyCap, 0);
+        QVERIFY(!other.preferPerformance);
+        QVERIFY(other.trilinearOptimization);
+        p.reset(game, "fpsLimit");
+        QCOMPARE(read(p, "1234", "game").fpsLimit, 120);
+        p.set(game, "fxaa", "off");
+        QCOMPARE(p.environment(game)["__GL_ALLOW_FXAA_USAGE"], "0");
+        QVERIFY(!p.environment("global").contains("__GL_ALLOW_FXAA_USAGE"));
+        p.set(game, "lowLatency", "off");
+        QVERIFY(read(p, "1234", "game").wantsBoost());
+        p.set(game, "power", "normal");
+        QVERIFY(!read(p, "1234", "game").wantsBoost());
+    }
+
+    void textureFiltering()
+    {
+        VkSamplerCreateInfo base {};
+        base.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        base.minFilter = base.magFilter = VK_FILTER_LINEAR;
+        base.maxLod = 9;
+        base.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        base.mipLodBias = -1;
+        base.anisotropyEnable = VK_TRUE;
+        base.maxAnisotropy = 16;
+        Profiles p(7);
+        p.set("steam:7", "textureQuality", "highPerformance");
+        auto cfg = read(p, "7", "test");
+        auto adjusted = textureSampler(base, cfg, true, 16);
+        QCOMPARE(adjusted.maxAnisotropy, 2.0f);
+        QCOMPARE(adjusted.mipmapMode, VK_SAMPLER_MIPMAP_MODE_LINEAR);
+        QCOMPARE(adjusted.mipLodBias, -1.0f);
+        p.set("steam:7", "negativeLod", "clamp");
+        p.set("steam:7", "sampleOptimization", "on");
+        p.set("steam:7", "trilinear", "on");
+        p.reset("steam:7", "textureQuality");
+        cfg = read(p, "7", "test");
+        adjusted = textureSampler(base, cfg, true, 16);
+        QCOMPARE(adjusted.maxAnisotropy, 4.0f);
+        QCOMPARE(adjusted.mipmapMode, VK_SAMPLER_MIPMAP_MODE_NEAREST);
+        QCOMPARE(adjusted.mipLodBias, 0.0f);
+        cfg.anisotropy = 16;
+        QCOMPARE(textureSampler(base, cfg, true, 8).maxAnisotropy, 8.0f);
+        base.compareEnable = VK_TRUE;
+        QCOMPARE(textureSampler(base, cfg, true, 8).maxAnisotropy, 16.0f);
+        base.compareEnable = VK_FALSE;
+        base.anisotropyEnable = VK_FALSE;
+        QVERIFY(!textureSampler(base, cfg, false, 8).anisotropyEnable);
+        cfg.active = false;
+        QCOMPARE(textureSampler(base, cfg, true, 8).mipLodBias, -1.0f);
     }
 
     void layerLeavesDesktopAlone()

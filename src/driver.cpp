@@ -10,9 +10,14 @@
 Driver::Driver(const QString &version, QObject *parent) : QObject(parent), m_version(version)
 {
     QFile proc("/proc/driver/nvidia/version");
-    if (proc.open(QIODevice::ReadOnly))
-        m_module = proc.readAll().contains("Open Kernel Module") ? "Open kernel module"
-                                                                 : "Proprietary kernel module";
+    if (proc.open(QIODevice::ReadOnly)) {
+        const auto version = proc.readAll();
+        if (version.contains("nvdriver clean-room Rust"))
+            m_module = "nvdriver (nvidia_rs)";
+        else
+            m_module = version.contains("Open Kernel Module") ? "Open kernel module"
+                                                              : "Proprietary kernel module";
+    }
     for (const char *path : {"/usr/share/doc/nvidia/NVIDIA_Changelog",
                              "/usr/share/doc/NVIDIA_GLX-1.0/NVIDIA_Changelog",
                              "/usr/share/doc/nvidia-driver/NVIDIA_Changelog"}) {
