@@ -1,0 +1,5 @@
+build/
+/packaging/src/
+/packaging/pkg/
+*.pkg.tar.*
+*.user

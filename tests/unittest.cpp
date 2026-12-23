@@ -1,0 +1,272 @@
+#include "../layer/config.h"
+#include "displays.h"
+#include "driver.h"
+#include "games.h"
+#include "nvml.h"
+#include "profiles.h"
+
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QStandardPaths>
+#include <QProcess>
+#include <QTemporaryDir>
+#include <QTest>
+
+class UnitTest : public QObject {
+    Q_OBJECT
+    QTemporaryDir m_home;
+
+    static Settings read(const Profiles &profiles, const std::string &app, const std::string &exe)
+    {
+        return parseSettings(profiles.layerConfig().toStdString(), {app, {exe}});
+    }
+    QByteArray file(const QString &path) const
+    {
+        QFile f(m_home.path() + "/" + path);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    }
+
+private slots:
+    void initTestCase()
+    {
+        // Nothing of this may reach the real home directory
+        qputenv("HOME", m_home.path().toUtf8());
+        qputenv("XDG_CONFIG_HOME", (m_home.path() + "/.config").toUtf8());
+        qputenv("XDG_DATA_HOME", (m_home.path() + "/.local/share").toUtf8());
+        qputenv("XDG_CACHE_HOME", (m_home.path() + "/.cache").toUtf8());
+        QCOMPARE(QDir::homePath(), m_home.path());
+    }
+    void init() { QDir(m_home.path() + "/.config").removeRecursively(); }
+
+    // What is set in the app arrives in the layer
+    void layerFollowsProfiles()
+    {
+        Profiles p(7);
+        p.set("global", "lowLatency", "ultra");
+        p.set("global", "fpsLimit", 160);
+        p.set("steam:1000", "fpsLimit", 0);
+        p.set("steam:1000", "vsync", "fast");
+        p.set("exe:Game.exe", "lowLatency", "off");
+        p.set("exe:Game.exe", "anisotropy", 16);
+
+        const Settings other = read(p, "10", "other.exe");
+        QVERIFY(other.active);
+        QCOMPARE(other.lowLatency, LowLatency::Ultra);
+        QCOMPARE(other.fpsLimit, 160);
+        QCOMPARE(other.vsync, VSync::App);
+
+        const Settings steam = read(p, "1000", "some.exe");
+        QCOMPARE(steam.lowLatency, LowLatency::Ultra); // from all games
+        QCOMPARE(steam.fpsLimit, 0);                   // own, although it is the default
+        QCOMPARE(steam.vsync, VSync::Fast);
+
+        const Settings exe = read(p, "", "game.exe");
+        QCOMPARE(exe.lowLatency, LowLatency::Off);
+        QCOMPARE(exe.anisotropy, 16);
+    }
+
+    void layerLeavesDesktopAlone()
+    {
+        Profiles p(7);
+        p.set("global", "fpsLimit", 60);
+        QVERIFY(!read(p, "", "kwin_wayland").active);
+        QVERIFY(!read(p, "", "plasmashell").active);
+        p.set("exe:mpv", "vsync", "on");
+        QVERIFY(read(p, "", "mpv").active);
+    }
+
+    void layerIgnoresBrokenFiles()
+    {
+        const ProcessId id {"1", {"game"}};
+        QVERIFY(parseSettings("", id).active);
+        const Settings s = parseSettings("fps_limit=60\n[global\n[global]\nfps_limit=-5\n=\nvsync=???\n"
+                                         "low_latency\nanisotropy=99999999999999999999\n", id);
+        QCOMPARE(s.fpsLimit, 0);
+        QCOMPARE(s.vsync, VSync::App);
+        QCOMPARE(s.anisotropy, 16);
+        QCOMPARE(parseSettings("[global]\nfps_limit=3\n", id).fpsLimit, 0); // would freeze a game
+    }
+
+    void profilesFallBack()
+    {
+        Profiles p(7);
+        QCOMPARE(p.value("steam:1", "lowLatency").toString(), "off");
+        p.set("global", "lowLatency", "on");
+        QCOMPARE(p.value("steam:1", "lowLatency").toString(), "on");
+        QVERIFY(!p.isOwn("steam:1", "lowLatency"));
+        p.set("steam:1", "lowLatency", "off");
+        QVERIFY(p.isOwn("steam:1", "lowLatency"));
+        QCOMPARE(p.value("steam:1", "lowLatency").toString(), "off");
+        p.reset("steam:1", "lowLatency");
+        QCOMPARE(p.value("steam:1", "lowLatency").toString(), "on");
+        p.set("global", "lowLatency", "off");
+        QCOMPARE(p.ownCount("global"), 0); // the default needs no entry
+        p.set("global", "unknown", 1);
+        QCOMPARE(p.ownCount("global"), 0);
+    }
+
+    void environmentVariables()
+    {
+        Profiles p(7);
+        QVERIFY(p.environment("global").isEmpty());
+        p.set("global", "vsync", "off");
+        p.set("global", "anisotropy", 16);
+        p.set("steam:1", "sharpening", 40);
+        p.set("steam:1", "dlssPreset", "latest");
+        p.set("steam:1", "vsync", "app");
+        const Environment game = p.environment("steam:1");
+        QCOMPARE(p.environment("global")["__GL_SYNC_TO_VBLANK"], "0");
+        QCOMPARE(p.environment("global")["__GL_LOG_MAX_ANISO"], "4");
+        QVERIFY(!game.contains("__GL_SYNC_TO_VBLANK"));
+        QCOMPARE(game["__GL_SHARPEN_ENABLE"], "1");
+        QCOMPARE(game["__GL_SHARPEN_VALUE"], "40");
+        QCOMPARE(game["DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE"], "on");
+        QCOMPARE(game["DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE_RENDER_PRESET_SELECTION"], "render_preset_latest");
+        // V-Sync does not need the launch command, sharpening does
+        QCOMPARE(p.launchSettings("steam:1"), (QStringList {"DLSS model", "Image sharpening"}));
+    }
+
+    void smoothMotionNeedsNewCard()
+    {
+        Profiles old(7), ada(Nvml::kArchAda);
+        for (Profiles *p : {&old, &ada})
+            p->set("global", "smoothMotion", "on");
+        QVERIFY(!old.environment("global").contains("NVPRESENT_ENABLE_SMOOTH_MOTION"));
+        QCOMPARE(ada.environment("global")["NVPRESENT_ENABLE_SMOOTH_MOTION"], "1");
+    }
+
+    void driverProfiles()
+    {
+        Profiles p(7);
+        p.set("global", "vsync", "off");
+        p.set("exe:glxgears", "vsync", "app");
+        const QJsonArray rules = QJsonDocument::fromJson(p.driverProfiles())["rules"].toArray();
+        QCOMPARE(rules.size(), 3); // the program by two features, then all
+        const auto first = [](const QJsonValue &rule) { return rule["profile"]["settings"][0]; };
+        QCOMPARE(rules[0]["pattern"][0]["matches"].toString(), "glxgears");
+        QCOMPARE(first(rules[0])["k"].toString(), "GLSyncToVblank");
+        QCOMPARE(first(rules[0])["v"].toBool(), true); // undoes the rule for all
+        QVERIFY(rules[2]["pattern"].toArray().isEmpty());
+        QCOMPARE(first(rules[2])["v"].toBool(), false);
+    }
+
+    void turnOnAndOff()
+    {
+        const QString manifest = ".local/share/vulkan/implicit_layer.d/nvapp.x86_64.json";
+        {
+            Profiles p(7);
+            p.set("global", "vsync", "off");
+            p.set("global", "sharpening", 20);
+            p.set("global", "dlssPreset", "k");
+            p.set("steam:5", "dlssPreset", "app");
+            QTest::qWait(300);
+            QVERIFY(file(".config/nvapp/layer.conf").isEmpty()); // nothing while it is off
+            p.setEnabled(true);
+            QCOMPARE(p.error(), QString());
+            const QJsonDocument json = QJsonDocument::fromJson(file(manifest));
+            const QString library = json["layer"]["library_path"].toString();
+            QVERIFY(library.startsWith(m_home.path()));
+            QVERIFY(QFileInfo(library).size() > 10000);
+            QVERIFY(file(".config/nvapp/layer.conf").contains("[steam:5]"));
+            const QByteArray game = file(".config/nvapp/env/steam-5.env");
+            QVERIFY(game.contains("-DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE\n"));
+            QVERIFY(game.contains("__GL_SHARPEN_VALUE=20\n"));
+            // The desktop only gets what nothing but games reads
+            const QByteArray session = file(".config/environment.d/60-nvapp.conf");
+            QVERIFY(session.contains("DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE=on"));
+            QVERIFY(!session.contains("__GL_"));
+            QCOMPARE(p.launchSettings("global"), QStringList {"Image sharpening"});
+            QVERIFY(file(".nv/nvidia-application-profiles-rc.d/60-nvapp").contains("GLSyncToVblank"));
+        }
+        Profiles again(7);
+        QVERIFY(again.enabled());
+        QCOMPARE(again.value("global", "vsync").toString(), "off");
+        again.setEnabled(false);
+        QVERIFY(file(manifest).isEmpty());
+        QVERIFY(file(".config/nvapp/layer.conf").isEmpty());
+        QVERIFY(file(".config/environment.d/60-nvapp.conf").isEmpty());
+        QVERIFY(file(".nv/nvidia-application-profiles-rc.d/60-nvapp").isEmpty());
+        QCOMPARE(again.value("global", "vsync").toString(), "off"); // choices are kept
+    }
+
+    void runCommandSetsVariables()
+    {
+        const QString run = QCoreApplication::applicationDirPath() + "/nvapp-run";
+        Profiles p(7);
+        p.set("global", "dlssUpgrade", "on");
+        p.set("steam:5", "sharpening", 30);
+        p.set("steam:5", "dlssUpgrade", "app");
+        p.writeFiles();
+        const auto environment = [&](const QString &app) {
+            QProcess process;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("SteamAppId", app);
+            env.insert("PROTON_DLSS_UPGRADE", "1"); // as the session has it
+            process.setProcessEnvironment(env);
+            process.start(run, {"env"});
+            process.waitForFinished();
+            return QString::fromUtf8(process.readAllStandardOutput()).split('\n');
+        };
+        const QStringList own = environment("5"), other = environment("6");
+        QVERIFY(own.contains("__GL_SHARPEN_VALUE=30"));
+        QVERIFY(!own.contains("PROTON_DLSS_UPGRADE=1"));
+        QVERIFY(other.contains("PROTON_DLSS_UPGRADE=1"));
+        QVERIFY(!environment("../../x").contains("__GL_SHARPEN_VALUE=30"));
+    }
+
+    void vdf()
+    {
+        const QVariantMap map = parseVdf("\"AppState\" { // x\n \"appid\" \"5\"\n \"name\" \"A \\\"b\\\"\"\n"
+                                         " \"Empty\" {}\n \"C\" { \"d\" \"e\" } }\n");
+        const QVariantMap app = map["appstate"].toMap();
+        QCOMPARE(app["appid"].toString(), "5");
+        QCOMPARE(app["name"].toString(), "A \"b\"");
+        QCOMPARE(app["c"].toMap()["d"].toString(), "e");
+        for (const QByteArray broken : {"\"a", "{", "}", "\"a\" {", "\"a\" \"b\\", "\"a\" {\"b\"", ""})
+            parseVdf(broken); // must end
+        parseVdf(QByteArray(100000, '{'));
+        QByteArray deep;
+        for (int i = 0; i < 100000; ++i)
+            deep += "\"a\" {";
+        parseVdf(deep);
+    }
+
+    void displays()
+    {
+        const QVariantList list = Displays::parse(R"({"outputs":[
+            {"name":"DP-1","connected":true,"enabled":true,"currentModeId":"2","vrrPolicy":2,"hdr":false,
+             "brightness":0.5,"scale":1.25,"sizeMM":{"width":600,"height":340},"modes":[
+              {"id":"1","refreshRate":59.95,"size":{"width":2560,"height":1440}},
+              {"id":"2","refreshRate":143.9,"size":{"width":2560,"height":1440}},
+              {"id":"3","refreshRate":60,"size":{"width":3840,"height":2160}}]},
+            {"name":"HDMI-1","connected":true,"enabled":false,"modes":[]}]})");
+        QCOMPARE(list.size(), 1);
+        const QVariantMap d = list[0].toMap();
+        QCOMPARE(d["inches"].toInt(), 27);
+        QCOMPARE(d["resolution"].toString(), "2560 × 1440");
+        QCOMPARE(d["vrr"].toString(), "automatic");
+        const QVariantList sizes = d["resolutions"].toList();
+        QCOMPARE(sizes[0].toMap()["value"].toString(), "3840 × 2160");
+        const QVariantList rates = sizes[1].toMap()["rates"].toList();
+        QCOMPARE(rates[0].toMap()["label"].toString(), "144 Hz");
+        QCOMPARE(rates[1].toMap()["value"].toString(), "1");
+        QVERIFY(Displays::parse("nonsense").isEmpty());
+    }
+
+    void changelog()
+    {
+        const QVariantList notes = Driver::parseChangelog(
+            "2020-03-01 version 100.30\n\n2020-02-01 version 100.20.01\n\n    * First line\n      goes on.\n\n"
+            "    * Second:\n\n      https://example.com\n\n======== Release 90 Entries ========\n\n"
+            "2020-01-01 version 90.10\n\n    * Old\n", 4);
+        QCOMPARE(notes.size(), 2); // a release without entries is left out
+        QCOMPARE(notes[0].toMap()["items"].toStringList(),
+                 (QStringList {"First line goes on.", "Second: https://example.com"}));
+        QCOMPARE(notes[1].toMap()["version"].toString(), "90.10");
+    }
+};
+
+QTEST_GUILESS_MAIN(UnitTest)
+#include "unittest.moc"

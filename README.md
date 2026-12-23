@@ -1,0 +1,157 @@
+# nvapp
+
+A native Linux desktop app for NVIDIA graphics cards. It brings together what the control panel on Windows
+offers and what is scattered over environment variables, config files and command line tools on Linux: low
+latency mode, frame rate limit, V-Sync, DLSS overrides, displays, power and clocks. For all games, or for each
+game on its own.
+
+![Settings for all games, with low latency mode set to Ultra](docs/graphics.png)
+
+> [!IMPORTANT]
+> **nvapp has only been tested on a GeForce RTX 3090**, on one computer. Other cards should work, but nobody has
+> tried. See [what has been tested](#what-has-been-tested) before you rely on it.
+
+nvapp is an independent project. It is not made, supported or approved by NVIDIA.
+
+## What it can do
+
+| | |
+|---|---|
+| **Low latency mode** | On, Ultra and Ultra + Boost. Ultra uses NVIDIA Reflex, also in games that have no Reflex support |
+| **Frame rate** | Frame limit, V-Sync (on, off, fast, adaptive), G-SYNC per game |
+| **Image quality** | Anisotropic filtering, image sharpening |
+| **DLSS** | Choose the model, use newer DLSS files (with Proton-CachyOS or GE-Proton), show the DLSS indicator, Smooth Motion (RTX 40 and newer) |
+| **Games** | Finds your Steam library, other programs can be added. Shows frame rate and render latency of running games |
+| **Displays** | Resolution, refresh rate, variable refresh rate, HDR and brightness on KDE Plasma. A bad mode goes back by itself after 15 seconds |
+| **Performance** | Live charts, power limit, temperature target, clock offsets, fan speed. Can be applied at every start |
+| **Driver** | Installed and available version, what is new |
+
+![Live charts and tuning](docs/performance.png)
+
+## Does low latency mode work?
+
+Measured with the test program in this repository on an RTX 3090, with V-Sync at 60 Hz in a virtual KWin session.
+The time runs from the start of a frame until that frame is on the display. All modes kept the full 60 FPS.
+
+| Mode | Latency |
+|---|---|
+| Off | 86 to 95 ms |
+| On | 33 ms |
+| Ultra | 17 ms |
+
+This is a best case: a light program that renders far faster than the display refreshes. Games gain less, and
+games that already limit their own frame queue may gain nothing.
+
+## Installation
+
+You need NVIDIA's own driver with its Vulkan part (not Nouveau), Qt 6.8 or newer (Quick, SVG), polkit, CMake, Ninja, a
+C++20 compiler and the Vulkan headers. For 32-bit games the compiler must be able to build 32-bit programs,
+otherwise that part is left out.
+
+**Arch Linux and relatives**
+
+```sh
+cd packaging
+makepkg -si
+```
+
+**Other distributions**
+
+```sh
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+cmake --build build
+sudo cmake --install build
+```
+
+To remove it again: turn off "Game settings" in the app first, then run `sudo xargs rm < build/install_manifest.txt`.
+
+To try it without installing, run `build/nvapp`. Applying the tuning at every start needs the installation.
+
+## Using it
+
+1. Open nvapp and turn on **Game settings**. Nothing is added to your account before that.
+2. Choose settings under **Graphics**, for all games or for one.
+3. Start the game. The frame limit and switching between the low latency modes Off and On also reach a running game.
+
+Low latency mode, frame limit, V-Sync and anisotropic filtering need nothing else, also in Steam and Proton. Some
+other settings only reach a game through its environment. nvapp tells you when that is the case and gives you this
+launch option for Steam:
+
+```
+nvapp-run %command%
+```
+
+If a game misbehaves, start it with `DISABLE_NVAPP=1 %command%` to rule nvapp out.
+
+## How it works
+
+**Vulkan layer.** `libVkLayer_nvapp.so` is loaded into Vulkan games. DirectX games are covered too, because DXVK and
+VKD3D-Proton translate them to Vulkan. The layer limits frames, overrides V-Sync and filtering, and handles latency:
+
+- *On* lets a game start its next frame only when the previous one is on the display (`VK_KHR_present_wait`).
+- *Ultra* also hands the pacing to the driver (`VK_NV_low_latency2`, the interface behind Reflex) and sets the markers
+  it needs. If a game brings its own Reflex support, the layer only makes sure that it is on.
+
+**Driver profiles.** Native OpenGL games get their settings from an application profile that the driver reads.
+
+**Helper.** Power limit, clocks and fans need root. A small separate program does only that. It checks every value
+against the limits the driver reports, and polkit asks for your password.
+
+### Files it adds
+
+| File | Purpose |
+|---|---|
+| `~/.local/share/vulkan/implicit_layer.d/nvapp.*.json` | loads the layer |
+| `~/.local/share/nvapp/` | the layer and `nvapp-run` |
+| `~/.nv/nvidia-application-profiles-rc.d/60-nvapp` | settings for OpenGL games |
+| `~/.config/environment.d/60-nvapp.conf` | DLSS and shader cache settings for all games |
+| `~/.config/nvapp/` | your choices |
+| `/etc/nvapp/tuning.conf` | only with "Apply at every start" |
+
+Turning off "Game settings" removes the layer, the profile and the environment file. Your choices stay.
+
+## What has been tested
+
+On one computer with a GeForce RTX 3090, driver 620.85.02 with the open kernel modules, and KDE Plasma 6.8 on Wayland:
+
+- Low latency modes, frame limit and V-Sync override, with the test program and `vkcube`. The Khronos validation layer
+  reported no errors.
+- Reading all values of the graphics card, the Steam library and the displays.
+- The settings logic and all generated files, by unit tests.
+
+Not tested yet:
+
+- **Applying power limit, clocks, temperature target and fan speed.** Only the checks of the helper have been run.
+- Changing display settings from the app.
+- The layer in real games, and in 32-bit games beyond loading it.
+- The DLSS overrides in a game.
+- Any other graphics card, computers with several cards, laptops, X11, and desktops other than Plasma.
+- Games with anti-cheat software. The layer is loaded into the game, and it is unknown how such software reacts.
+
+Raising clocks or fixing the fan speed is at your own risk.
+
+## Development
+
+```sh
+cmake -B build -G Ninja
+cmake --build build
+ctest --test-dir build
+```
+
+| Folder | Content |
+|---|---|
+| `src/`, `qml/` | the app |
+| `layer/` | the Vulkan layer, without dependencies besides the Vulkan headers |
+| `helper/` | the program that runs as root |
+| `run/` | `nvapp-run` |
+| `tests/` | unit tests, `layertest` (measures the layer), `uishots` (takes a picture of every page) |
+
+Reports from other cards are welcome, also when everything works.
+
+## License and trademarks
+
+[MIT](LICENSE). The repository contains no code, libraries, artwork or documentation from NVIDIA. nvapp talks to the
+driver on your computer through its public interfaces and shows the cover pictures and release notes it finds there.
+
+NVIDIA, GeForce, RTX, G-SYNC, DLSS and Reflex are trademarks of NVIDIA Corporation, Vulkan of the Khronos Group and
+Steam of Valve Corporation. They are only used here to say what nvapp works with.

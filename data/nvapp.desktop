@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=nvapp
+GenericName=Graphics Card Settings
+Comment=Latency, frame rate, displays and tuning for NVIDIA graphics cards
+Exec=nvapp
+Icon=nvapp
+Categories=Settings;HardwareSettings;Game;
+Keywords=nvidia;gpu;geforce;latency;reflex;dlss;gsync;overclock;fan;
+StartupNotify=true

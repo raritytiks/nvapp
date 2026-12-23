@@ -1,0 +1,104 @@
+cmake_minimum_required(VERSION 3.24)
+project(nvapp VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo)
+endif()
+# No paths of the build computer in the programs
+add_compile_options(-Wall -Wextra -ffile-prefix-map=${CMAKE_SOURCE_DIR}=. -ffile-prefix-map=${CMAKE_BINARY_DIR}=build)
+
+include(GNUInstallDirs)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickDialogs2 QuickTemplates2 Svg Test)
+find_package(Vulkan REQUIRED)
+qt_standard_project_setup(REQUIRES 6.8)
+
+set(NVAPP_LIBDIR ${CMAKE_INSTALL_FULL_LIBDIR}/nvapp)
+
+# --- Vulkan layer, loaded into games. The runtime library of C++ is linked in,
+# games bring their own version of it.
+function(add_layer name)
+  add_library(${name} MODULE layer/layer.cpp layer/config.cpp)
+  target_include_directories(${name} PRIVATE ${Vulkan_INCLUDE_DIRS})
+  target_compile_options(${name} PRIVATE -fvisibility=hidden -Wno-missing-field-initializers ${ARGN})
+  target_link_options(${name} PRIVATE -static-libstdc++ -static-libgcc -Wl,--no-undefined ${ARGN})
+  set_target_properties(${name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
+                                           LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+  install(TARGETS ${name} LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/nvapp)
+endfunction()
+add_layer(VkLayer_nvapp)
+
+# Older games have 32 bits. Skipped if the compiler can't build for them.
+include(CheckCXXSourceCompiles)
+set(CMAKE_REQUIRED_FLAGS -m32)
+check_cxx_source_compiles("#include <string>\nint main() { return std::string().size(); }" NVAPP_32BIT)
+unset(CMAKE_REQUIRED_FLAGS)
+if(NVAPP_32BIT)
+  add_layer(VkLayer_nvapp32 -m32)
+endif()
+
+# --- Small programs without Qt
+add_executable(nvapp-helper helper/main.cpp src/nvml.cpp)
+target_link_libraries(nvapp-helper PRIVATE ${CMAKE_DL_LIBS})
+add_executable(nvapp-run run/main.cpp)
+target_link_options(nvapp-run PRIVATE -static-libstdc++ -static-libgcc)
+
+# --- App
+qt_add_library(nvapp-ui STATIC)
+set(QML_FILES)
+file(GLOB_RECURSE QML_FILES RELATIVE ${CMAKE_SOURCE_DIR} CONFIGURE_DEPENDS qml/*.qml)
+foreach(file ${QML_FILES})
+  get_filename_component(short ${file} NAME)
+  set_source_files_properties(${file} PROPERTIES QT_RESOURCE_ALIAS ${short})
+endforeach()
+set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+qt_add_qml_module(nvapp-ui
+  URI Nvapp
+  VERSION 1.0
+  OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Nvapp
+  QML_FILES ${QML_FILES}
+  SOURCES
+    src/backend.cpp src/backend.h src/displays.cpp src/displays.h src/driver.cpp src/driver.h
+    src/games.cpp src/games.h src/gpu.cpp src/gpu.h src/items.cpp src/items.h src/nvml.cpp src/nvml.h
+    src/paths.cpp src/paths.h src/profiles.cpp src/profiles.h
+  NO_LINT
+)
+target_include_directories(nvapp-ui PUBLIC src)
+file(GLOB ICONS RELATIVE ${CMAKE_SOURCE_DIR} CONFIGURE_DEPENDS qml/icons/*.svg)
+foreach(icon ${ICONS})
+  get_filename_component(short ${icon} NAME)
+  set_source_files_properties(${icon} PROPERTIES QT_RESOURCE_ALIAS icons/${short})
+endforeach()
+set_source_files_properties(data/nvapp.svg PROPERTIES QT_RESOURCE_ALIAS icon.svg)
+qt_add_resources(nvapp-ui icons PREFIX /nvapp FILES ${ICONS} data/nvapp.svg)
+target_compile_definitions(nvapp-ui PUBLIC NVAPP_VERSION="${PROJECT_VERSION}"
+                                               NVAPP_LIBDIR="${NVAPP_LIBDIR}")
+target_link_libraries(nvapp-ui PUBLIC Qt6::Quick Qt6::QuickDialogs2 Qt6::QuickTemplates2 Qt6::Svg ${CMAKE_DL_LIBS})
+
+qt_add_executable(nvapp src/main.cpp)
+target_link_libraries(nvapp PRIVATE nvapp-ui nvapp-uiplugin)
+
+# --- Tests
+enable_testing()
+add_executable(uishots EXCLUDE_FROM_ALL tests/uishots.cpp)
+target_link_libraries(uishots PRIVATE nvapp-ui nvapp-uiplugin Qt6::Test)
+add_executable(layertest EXCLUDE_FROM_ALL tests/layertest.cpp)
+target_link_libraries(layertest PRIVATE Vulkan::Vulkan)
+target_compile_options(layertest PRIVATE -Wno-missing-field-initializers)
+qt_add_executable(unittest tests/unittest.cpp layer/config.cpp)
+target_link_libraries(unittest PRIVATE nvapp-ui nvapp-uiplugin Qt6::Test)
+add_test(NAME unittest COMMAND unittest)
+set_tests_properties(unittest PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+
+# --- Installation
+install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/nvapp)
+install(TARGETS nvapp nvapp-run RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS nvapp-helper RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR}/nvapp)
+install(FILES data/nvapp.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES data/nvapp.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+configure_file(data/nvapp.policy.in nvapp.policy @ONLY)
+configure_file(data/nvapp-tuning.service.in nvapp-tuning.service @ONLY)
+install(FILES ${CMAKE_BINARY_DIR}/nvapp.policy DESTINATION ${CMAKE_INSTALL_DATADIR}/polkit-1/actions)
+install(FILES ${CMAKE_BINARY_DIR}/nvapp-tuning.service DESTINATION lib/systemd/system)

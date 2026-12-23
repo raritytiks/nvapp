@@ -1,0 +1,11 @@
+[Unit]
+Description=Tuning of the graphics card saved by nvapp
+After=nvidia-persistenced.service systemd-modules-load.service
+ConditionPathExists=/etc/nvapp/tuning.conf
+
+[Service]
+Type=oneshot
+ExecStart=@NVAPP_LIBDIR@/nvapp-helper restore
+
+[Install]
+WantedBy=multi-user.target

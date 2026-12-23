@@ -1,0 +1,610 @@
+#include "profiles.h"
+
+#include "nvml.h"
+#include "paths.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QSaveFile>
+#include <QUrl>
+
+#include <cmath>
+
+namespace {
+
+QVariantMap option(const QVariant &value, const QString &label, const QString &text = {})
+{
+    return {{"value", value}, {"label", label}, {"text", text}};
+}
+
+struct Entry {
+    QVariantMap map;
+
+    Entry(const char *key, const QString &title, const QString &text)
+    {
+        // Names must not be split at the end of a line
+        QString whole = text;
+        whole.replace("G-SYNC", QStringLiteral("G\u2011SYNC"))
+            .replace("V-Sync", QStringLiteral("V\u2011Sync"));
+        map = {{"key", key}, {"title", title}, {"text", whole}, {"available", true},
+               {"reason", ""}, {"globalOnly", false}, {"launch", false},
+               {"session", false}};
+    }
+    Entry &choice(const QVariantList &options)
+    {
+        map["type"] = "choice";
+        map["options"] = options;
+        map["default"] = options.first().toMap()["value"];
+        return *this;
+    }
+    Entry &slider(int from, int to, int step, const QString &off, const QString &unit)
+    {
+        map["type"] = "slider";
+        map["from"] = from;
+        map["to"] = to;
+        map["step"] = step;
+        map["off"] = off;
+        map["unit"] = unit;
+        map["default"] = 0;
+        return *this;
+    }
+    // An environment variable. A game only gets it through the launch command ...
+    Entry &launch() { map["launch"] = true; return *this; }
+    // ... or from the session, if no other program cares about it
+    Entry &session() { map["session"] = true; return *this; }
+    Entry &globalOnly() { map["globalOnly"] = true; return *this; }
+    Entry &unless(bool available, const QString &reason)
+    {
+        map["available"] = available;
+        map["reason"] = available ? QString() : reason;
+        return *this;
+    }
+};
+
+QVariantList onOff(const QString &app)
+{
+    return {option("app", app), option("on", "On"), option("off", "Off")};
+}
+
+bool write(const QString &path, const QByteArray &data, QString *error)
+{
+    QDir().mkpath(QFileInfo(path).path());
+    QSaveFile file(path);
+    if (file.open(QIODevice::WriteOnly) && file.write(data) == data.size() && file.commit())
+        return true;
+    *error = QStringLiteral("%1 could not be written: %2").arg(path, file.errorString());
+    return false;
+}
+
+QString environmentFile(QString profile)
+{
+    return paths::config() + "/env/" + profile.replace(':', '-').replace('/', '-') + ".env";
+}
+
+QString driverProfileFile()
+{
+    return QDir::homePath() + "/.nv/nvidia-application-profiles-rc.d/60-nvapp";
+}
+
+QString sessionFile() { return paths::xdgConfig() + "/environment.d/60-nvapp.conf"; }
+QString layerDirectory() { return paths::xdgData() + "/nvapp/layer"; }
+QString manifestFile(const char *arch)
+{
+    return paths::xdgData() + "/vulkan/implicit_layer.d/nvapp." + arch + ".json";
+}
+
+} // namespace
+
+Profiles::Profiles(int architecture, QObject *parent) : QObject(parent)
+{
+    const auto group = [this](const QString &title, const QList<Entry> &entries) {
+        QVariantList list;
+        for (const Entry &entry : entries) {
+            list << entry.map;
+            m_settings[entry.map["key"].toString()] = entry.map;
+        }
+        m_groups << QVariantMap {{"title", title}, {"settings", list}};
+    };
+
+    group("Latency and frame rate", {
+        Entry("lowLatency", "Low latency mode",
+              "Keeps frames from piling up before the graphics card, so the picture follows your "
+              "input sooner. Works in Vulkan and DirectX games.")
+            .choice({option("off", "Off", "The game decides how many frames it prepares."),
+                     option("on", "On", "At most one frame waits for the graphics card."),
+                     option("ultra", "Ultra",
+                            "Reflex: the driver starts each frame just in time, also in games "
+                            "without Reflex support."),
+                     option("boost", "Ultra + Boost",
+                            "Like Ultra, and the card keeps high clocks when the processor is "
+                            "the limit. Uses more power.")}),
+        Entry("fpsLimit", "Max frame rate",
+              "Limits the frame rate. Saves power and heat, and a limit slightly below the "
+              "refresh rate of a G-SYNC display avoids V-Sync delay.")
+            .slider(29, 360, 1, "Off", "FPS"),
+        Entry("vsync", "V-Sync",
+              "Matches frames to the refresh of the display. Removes tearing, costs latency.")
+            .choice({option("app", "Game setting"), option("on", "On", "No tearing."),
+                     option("off", "Off", "Lowest latency, the picture can tear."),
+                     option("fast", "Fast",
+                            "Only the newest frame is shown. No tearing, low latency at high "
+                            "frame rates."),
+                     option("adaptive", "Adaptive",
+                            "On, but late frames are shown at once instead of waiting.")}),
+        Entry("gsync", "G-SYNC in games",
+              "Lets a game control the refresh rate. The display itself is set up under Display.")
+            .choice({option("app", "Allowed"), option("off", "Blocked")})
+            .launch(),
+    });
+
+    group("Image quality", {
+        Entry("anisotropy", "Anisotropic filtering",
+              "Keeps textures sharp that are seen at a flat angle, such as roads and floors.")
+            .choice({option(0, "Game setting"), option(2, "2x"), option(4, "4x"), option(8, "8x"),
+                     option(16, "16x")}),
+        Entry("sharpening", "Image sharpening",
+              "The driver sharpens the finished picture. Useful together with a lower render "
+              "resolution.")
+            .slider(0, 100, 1, "Off", "%")
+            .launch(),
+    });
+
+    group("DLSS", {
+        Entry("dlssPreset", "DLSS model",
+              "Replaces the model that a game uses for DLSS Super Resolution. For Windows games "
+              "in Proton.")
+            .choice({option("app", "Game setting"),
+                     option("latest", "Latest", "Always the newest model of the installed DLSS."),
+                     option("k", "Preset K", "Transformer model."),
+                     option("j", "Preset J", "Transformer model, a little less stable, sharper."),
+                     option("e", "Preset E", "Last model before the transformer, fastest.")})
+            .launch().session(),
+        Entry("dlssUpgrade", "Newer DLSS files",
+              "Lets Proton replace the DLSS files of the game with current ones. Needs "
+              "Proton-CachyOS or GE-Proton.")
+            .choice({option("app", "Off"), option("on", "On")})
+            .launch().session(),
+        Entry("dlssIndicator", "DLSS indicator",
+              "Shows in the corner of a game which DLSS version and model are active.")
+            .choice({option("app", "Game setting"), option("on", "Show"), option("off", "Hide")})
+            .launch().session(),
+        Entry("smoothMotion", "Smooth Motion",
+              "The driver adds a generated frame between two rendered ones.")
+            .choice({option("app", "Off"), option("on", "On")})
+            .launch()
+            .unless(architecture >= Nvml::kArchAda, "Needs a GeForce RTX 40 or newer."),
+    });
+
+    group("OpenGL and driver", {
+        Entry("threaded", "Threaded optimization",
+              "Moves work of the OpenGL driver to a second processor core.")
+            .choice(onOff("Driver default"))
+            .launch(),
+        Entry("shaderCache", "Shader cache size",
+              "How much disk space compiled shaders of OpenGL games may take. A larger cache "
+              "means less stutter in games you play now and then.")
+            .choice({option("app", "Driver default"), option("10", "10 GB"),
+                     option("100", "100 GB")})
+            .session().globalOnly(),
+        Entry("indicator", "Graphics API indicator",
+              "Shows graphics API, frame rate and V-Sync state in a corner of the game.")
+            .choice({option("app", "Off"), option("on", "On")})
+            .launch(),
+    });
+
+    m_writer.setSingleShot(true);
+    m_writer.setInterval(150);
+    connect(&m_writer, &QTimer::timeout, this, [this] {
+        save();
+        if (m_enabled)
+            writeFiles();
+    });
+    load();
+    if (m_enabled)
+        installLayer(); // the app may have been updated
+}
+
+QString Profiles::runCommand() const
+{
+    const QString installed = QStringLiteral("nvapp-run");
+    if (QFileInfo::exists("/usr/bin/" + installed) || QFileInfo::exists("/usr/local/bin/" + installed))
+        return installed + " %command%";
+    return paths::xdgData() + "/nvapp/" + installed + " %command%";
+}
+
+QVariant Profiles::defaultValue(const QString &key) const
+{
+    return m_settings.value(key).value("default");
+}
+
+QVariant Profiles::value(const QString &profile, const QString &key) const
+{
+    for (const QString &id : {profile, QString(kGlobal)}) {
+        const QVariantMap values = m_values.value(id);
+        if (const auto it = values.find(key); it != values.end())
+            return *it;
+    }
+    return defaultValue(key);
+}
+
+bool Profiles::isOwn(const QString &profile, const QString &key) const
+{
+    return m_values.value(profile).contains(key);
+}
+
+int Profiles::ownCount(const QString &profile) const
+{
+    return int(m_values.value(profile).size());
+}
+
+void Profiles::set(const QString &profile, const QString &key, const QVariant &value)
+{
+    if (!m_settings.contains(key) || this->value(profile, key) == value)
+        return;
+    // For all games the default needs no entry. For one game it does, it may
+    // differ from the setting for all.
+    if (profile == kGlobal && value == defaultValue(key))
+        m_values[profile].remove(key);
+    else
+        m_values[profile][key] = value;
+    touch();
+}
+
+void Profiles::reset(const QString &profile, const QString &key)
+{
+    if (m_values[profile].remove(key))
+        touch();
+}
+
+void Profiles::resetAll(const QString &profile)
+{
+    if (m_values.remove(profile))
+        touch();
+}
+
+QVariantList Profiles::programs() const
+{
+    QVariantList list;
+    for (auto it = m_names.begin(); it != m_names.end(); ++it)
+        list << QVariantMap {{"id", it.key()}, {"name", it.value()}};
+    return list;
+}
+
+QString Profiles::addProgram(const QUrl &file)
+{
+    const QFileInfo info(file.isLocalFile() ? file.toLocalFile() : file.toString());
+    if (info.fileName().isEmpty())
+        return {};
+    // A link such as /usr/bin/game runs under the name of its target
+    const QString name = QFileInfo(info.canonicalFilePath().isEmpty() ? info.filePath()
+                                                                      : info.canonicalFilePath())
+                             .fileName();
+    const QString id = "exe:" + name;
+    if (!m_names.contains(id)) {
+        m_names[id] = info.completeBaseName();
+        touch();
+    }
+    return id;
+}
+
+void Profiles::removeProgram(const QString &profile)
+{
+    m_values.remove(profile);
+    if (m_names.remove(profile))
+        touch();
+}
+
+QStringList Profiles::launchSettings(const QString &profile) const
+{
+    QStringList titles;
+    for (const auto &setting : m_settings) {
+        const QString key = setting["key"].toString();
+        const QVariant without = setting["session"].toBool() ? value(kGlobal, key) : defaultValue(key);
+        if (setting["launch"].toBool() && setting["available"].toBool()
+            && value(profile, key) != without)
+            titles << setting["title"].toString();
+    }
+    return titles;
+}
+
+void Profiles::touch()
+{
+    ++m_revision;
+    m_writer.start();
+    emit changed();
+}
+
+void Profiles::setError(const QString &error)
+{
+    if (m_error == error)
+        return;
+    m_error = error;
+    emit errorChanged();
+}
+
+// ---------------------------------------------------------------------------
+// Own file
+
+void Profiles::load()
+{
+    QFile file(paths::config() + "/settings.json");
+    if (!file.open(QIODevice::ReadOnly))
+        return;
+    const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+    m_enabled = root["enabled"].toBool();
+    const QJsonObject profiles = root["profiles"].toObject();
+    for (auto it = profiles.begin(); it != profiles.end(); ++it) {
+        const QVariantMap values = it->toObject().toVariantMap();
+        for (auto v = values.begin(); v != values.end(); ++v) {
+            if (!m_settings.contains(v.key()))
+                continue;
+            // JSON only knows floating point numbers
+            const bool number = defaultValue(v.key()).typeId() == QMetaType::Int;
+            m_values[it.key()][v.key()] = number ? QVariant(v->toInt()) : *v;
+        }
+    }
+    const QJsonObject names = root["programs"].toObject();
+    for (auto it = names.begin(); it != names.end(); ++it)
+        m_names[it.key()] = it->toString();
+}
+
+void Profiles::save()
+{
+    QJsonObject profiles, names;
+    for (auto it = m_values.begin(); it != m_values.end(); ++it) {
+        if (!it->isEmpty())
+            profiles[it.key()] = QJsonObject::fromVariantMap(*it);
+    }
+    for (auto it = m_names.begin(); it != m_names.end(); ++it)
+        names[it.key()] = it.value();
+    const QJsonObject root {{"enabled", m_enabled}, {"profiles", profiles}, {"programs", names}};
+    QString error;
+    write(paths::config() + "/settings.json", QJsonDocument(root).toJson(), &error);
+    setError(error);
+}
+
+// ---------------------------------------------------------------------------
+// Files for games and driver
+
+Environment Profiles::environment(const QString &profile, bool sessionOnly) const
+{
+    Environment env;
+    const auto get = [&](const char *key) {
+        const QVariantMap &setting = m_settings[key];
+        const bool use = setting["available"].toBool() && (!sessionOnly || setting["session"].toBool());
+        return (use ? value(profile, key) : setting["default"]).toString();
+    };
+    const auto flag = [&](const char *key, const char *name) {
+        const QString v = get(key);
+        if (v == "on" || v == "off")
+            env[name] = v == "on" ? "1" : "0";
+    };
+
+    const QString vsync = get("vsync");
+    if (vsync != "app")
+        env["__GL_SYNC_TO_VBLANK"] = vsync == "off" || vsync == "fast" ? "0" : "1";
+    if (const int x = get("anisotropy").toInt(); x > 1)
+        env["__GL_LOG_MAX_ANISO"] = QString::number(std::lround(std::log2(x)));
+    if (get("gsync") == "off")
+        env["__GL_VRR_ALLOWED"] = "0";
+    if (const int amount = get("sharpening").toInt(); amount > 0) {
+        env["__GL_SHARPEN_ENABLE"] = "1";
+        env["__GL_SHARPEN_VALUE"] = QString::number(amount);
+    }
+    flag("threaded", "__GL_THREADED_OPTIMIZATIONS");
+    if (get("indicator") == "on")
+        env["__GL_SHOW_GRAPHICS_OSD"] = "1";
+    if (const qint64 gb = get("shaderCache").toLongLong(); gb > 0) {
+        env["__GL_SHADER_DISK_CACHE_SIZE"] = QString::number(gb * 1000 * 1000 * 1000);
+        env["__GL_SHADER_DISK_CACHE_SKIP_CLEANUP"] = "1";
+    }
+
+    if (const QString preset = get("dlssPreset"); preset != "app") {
+        env["DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE"] = "on";
+        env["DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE_RENDER_PRESET_SELECTION"] =
+            "render_preset_" + preset;
+    }
+    if (get("dlssUpgrade") == "on")
+        env["PROTON_DLSS_UPGRADE"] = "1";
+    if (const QString show = get("dlssIndicator"); show != "app") {
+        env["DXVK_NVAPI_SET_NGX_DEBUG_OPTIONS"] = show == "on"
+                                                       ? "DLSSIndicator=1024,DLSSGIndicator=2"
+                                                       : "DLSSIndicator=0,DLSSGIndicator=0";
+    }
+    if (get("smoothMotion") == "on")
+        env["NVPRESENT_ENABLE_SMOOTH_MOTION"] = "1";
+    return env;
+}
+
+QByteArray Profiles::layerConfig() const
+{
+    static const QList<QPair<const char *, const char *>> keys = {
+        {"lowLatency", "low_latency"}, {"fpsLimit", "fps_limit"}, {"vsync", "vsync"},
+        {"anisotropy", "anisotropy"}};
+    QByteArray out = "# Written by nvapp\n";
+    const auto section = [&](const QString &profile) {
+        out += "\n[" + profile.toUtf8() + "]\n";
+        for (const auto &[key, name] : keys) {
+            if (profile == kGlobal || isOwn(profile, key))
+                out += QByteArray(name) + "=" + value(profile, key).toString().toUtf8() + "\n";
+        }
+    };
+    section(kGlobal);
+    for (auto it = m_values.begin(); it != m_values.end(); ++it) {
+        if (it.key() != kGlobal && !it->isEmpty())
+            section(it.key());
+    }
+    return out;
+}
+
+// Rules for native OpenGL programs. The first rule that sets a key wins.
+QByteArray Profiles::driverProfiles() const
+{
+    const auto settings = [&](const QString &profile) {
+        QJsonArray list;
+        const auto add = [&](const char *key, const QJsonValue &v) {
+            list << QJsonObject {{"k", key}, {"v", v}};
+        };
+        const bool own = profile != kGlobal;
+        // A program that goes back to the default has to undo the rule for all
+        const auto relevant = [&](const char *key) {
+            return own ? isOwn(profile, key) : value(profile, key) != defaultValue(key);
+        };
+        if (relevant("vsync")) {
+            const QString v = value(profile, "vsync").toString();
+            add("GLSyncToVblank", v != "off" && v != "fast");
+        }
+        if (const int x = value(profile, "anisotropy").toInt(); relevant("anisotropy") && x > 1)
+            add("GLLogMaxAniso", int(std::lround(std::log2(x))));
+        if (relevant("gsync"))
+            add("GLVRRAllowed", value(profile, "gsync").toString() != "off");
+        if (relevant("sharpening")) {
+            const int amount = value(profile, "sharpening").toInt();
+            add("GLSharpenEnable", amount > 0);
+            add("GLSharpenValue", amount);
+        }
+        if (relevant("threaded"))
+            add("GLThreadedOptimizations", value(profile, "threaded").toString() == "on");
+        if (relevant("indicator"))
+            add("GLShowGraphicsOSD", value(profile, "indicator").toString() == "on");
+        return list;
+    };
+
+    QJsonArray rules;
+    const auto rule = [&](const QJsonArray &pattern, const QJsonArray &list, const QString &name) {
+        if (!list.isEmpty())
+            rules << QJsonObject {{"pattern", pattern},
+                                  {"profile", QJsonObject {{"name", "nvapp-" + name},
+                                                           {"settings", list}}}};
+    };
+    for (auto it = m_values.begin(); it != m_values.end(); ++it) {
+        if (!it.key().startsWith("exe:"))
+            continue;
+        const QString exe = it.key().mid(4);
+        for (const char *feature : {"procname", "cmdline"}) {
+            rule({QJsonObject {{"feature", feature}, {"matches", exe}}}, settings(it.key()),
+                 exe + "-" + feature);
+        }
+    }
+    rule({}, settings(kGlobal), "all");
+    return QJsonDocument(QJsonObject {{"rules", rules}}).toJson();
+}
+
+void Profiles::writeFiles()
+{
+    QString error;
+    write(paths::config() + "/layer.conf", layerConfig(), &error);
+    write(driverProfileFile(), driverProfiles(), &error);
+
+    const auto lines = [](const Environment &env) {
+        QByteArray out;
+        for (auto it = env.begin(); it != env.end(); ++it)
+            out += (it.key() + "=" + it.value() + "\n").toUtf8();
+        return out;
+    };
+    // The whole desktop gets these, so only what nothing but games reads
+    const Environment session = environment(kGlobal, true);
+    if (session.isEmpty())
+        QFile::remove(sessionFile());
+    else
+        write(sessionFile(), "# Written by nvapp\n" + lines(session), &error);
+
+    QDir(paths::config() + "/env").removeRecursively();
+    write(environmentFile(kGlobal), lines(environment(kGlobal)), &error);
+    for (auto it = m_values.begin(); it != m_values.end(); ++it) {
+        if (it.key() == kGlobal || it->isEmpty())
+            continue;
+        const Environment own = environment(it.key());
+        QByteArray out = lines(own);
+        // Variables of the session that this game should not get
+        for (auto g = session.begin(); g != session.end(); ++g) {
+            if (!own.contains(g.key()))
+                out += "-" + g.key().toUtf8() + "\n";
+        }
+        write(environmentFile(it.key()), out, &error);
+    }
+    setError(error);
+}
+
+void Profiles::setEnabled(bool enabled)
+{
+    if (enabled == m_enabled)
+        return;
+    if (enabled) {
+        if (!installLayer())
+            return;
+        m_enabled = true;
+        writeFiles();
+    } else {
+        m_enabled = false;
+        removeLayer();
+        QFile::remove(driverProfileFile());
+        QFile::remove(sessionFile());
+        QFile::remove(paths::config() + "/layer.conf");
+        QDir(paths::config() + "/env").removeRecursively();
+        setError({});
+    }
+    save();
+    emit enabledChanged();
+}
+
+// Copied to the home directory: Steam's container brings the layers from there
+// into the games, and an update of the app can't pull it away under a game.
+bool Profiles::installLayer()
+{
+    const QString target = layerDirectory();
+    QDir().mkpath(target);
+    QString error;
+    const auto copy = [&](const QString &name, const QString &to) {
+        QFile source(paths::library(name));
+        if (!source.open(QIODevice::ReadOnly))
+            return false;
+        const QByteArray data = source.readAll();
+        QFile existing(to);
+        if (existing.open(QIODevice::ReadOnly) && existing.readAll() == data)
+            return true;
+        if (!write(to, data, &error))
+            return false;
+        return QFile::setPermissions(to, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    };
+
+    const struct { const char *arch, *bits, *file; } variants[] = {
+        {"x86_64", "64", "libVkLayer_nvapp.so"},
+        {"i686", "32", "libVkLayer_nvapp32.so"},
+    };
+    bool installed = false;
+    for (const auto &[arch, bits, file] : variants) {
+        if (!copy(file, target + "/" + file))
+            continue; // the 32-bit variant is optional
+        const QJsonObject layer {
+            {"name", "VK_LAYER_NVAPP_game_settings"},
+            {"type", "GLOBAL"},
+            {"library_path", target + "/" + file},
+            {"library_arch", bits},
+            {"api_version", "1.4.0"},
+            {"implementation_version", "1"},
+            {"description", "Low latency, frame limit and V-Sync from nvapp"},
+            {"disable_environment", QJsonObject {{"DISABLE_NVAPP", "1"}}},
+        };
+        const QJsonObject manifest {{"file_format_version", "1.2.1"}, {"layer", layer}};
+        const bool written = write(manifestFile(arch), QJsonDocument(manifest).toJson(), &error);
+        installed = installed || (written && qstrcmp(bits, "64") == 0);
+    }
+    copy("nvapp-run", paths::xdgData() + "/nvapp/nvapp-run");
+    if (!installed && error.isEmpty())
+        error = "The Vulkan layer is missing from this installation.";
+    setError(error);
+    return installed;
+}
+
+void Profiles::removeLayer()
+{
+    QFile::remove(manifestFile("x86_64"));
+    QFile::remove(manifestFile("i686"));
+    // Running games still use the libraries, deleting them is safe: they stay
+    // open until the last game ends.
+    QDir(layerDirectory()).removeRecursively();
+}
