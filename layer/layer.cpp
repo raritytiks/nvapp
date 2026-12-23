@@ -242,6 +242,7 @@ struct Device {
     bool presentWait = false;
     bool anisotropy = false;
     float maxAnisotropy = 1;
+    float maxLodBias = 0;
 
     PFN_vkGetDeviceProcAddr getProcAddr;
     PFN_vkDestroyDevice destroy;
@@ -580,6 +581,7 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physical,
     VkPhysicalDeviceProperties properties;
     instance->getProperties(physical, &properties);
     device->maxAnisotropy = properties.limits.maxSamplerAnisotropy;
+    device->maxLodBias = properties.limits.maxSamplerLodBias;
 
     std::unique_lock lock(g_mutex);
     g_devices[key(*out)] = std::move(device);
@@ -1029,7 +1031,8 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateSampler(VkDevice handle, const VkSamplerCre
 {
     Device *device = findDevice(handle);
     const Settings config = settings().get();
-    const auto changed = textureSampler(*info, config, device->anisotropy, device->maxAnisotropy);
+    const auto changed = textureSampler(*info, config, device->anisotropy, device->maxAnisotropy,
+                                        device->maxLodBias);
     return device->createSampler(handle, &changed, allocator, out);
 }
 

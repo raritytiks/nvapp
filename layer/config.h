@@ -1,5 +1,6 @@
 // Settings of one process, read from ~/.config/nvapp/layer.conf
 #pragma once
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -10,10 +11,12 @@ struct Settings {
     LowLatency lowLatency = LowLatency::Off;
     VSync vsync = VSync::App;
     int fpsLimit = 0;
-    int anisotropy = 0; // 0: the game decides
+    int anisotropy = 0; // 0: application-controlled, 1: off, 2–16: forced level
     int anisotropyCap = 0;
-    bool sampleOptimization = false;
+    int sampleCap = 0;
+    std::optional<float> lodBias;
     bool clampNegativeLod = false;
+    bool highQuality = false;
     bool trilinearOptimization = false;
     bool preferPerformance = false;
     bool active = false; // false: this process is left alone

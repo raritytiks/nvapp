@@ -18,8 +18,8 @@ nvapp is an independent project. It is not made, supported or approved by NVIDIA
 | | |
 |---|---|
 | **Low latency mode** | On, Ultra and Ultra + Boost. Ultra uses NVIDIA Reflex, also in games that have no Reflex support |
-| **Frame rate** | Frame limit, V-Sync (on, off, fast, adaptive), G-SYNC per game |
-| **Image quality** | Anisotropic filtering, image sharpening |
+| **Frame rate** | 10–1000 FPS or Off, V-Sync (on, off, fast, adaptive), G-SYNC per game |
+| **Image quality** | Anisotropic filtering, mip LOD bias, trilinear filtering, image sharpening |
 | **DLSS** | Choose the model, use newer DLSS files (with Proton-CachyOS or GE-Proton), show the DLSS indicator, Smooth Motion (RTX 40 and newer) |
 | **Games** | Finds your Steam library, other programs can be added. Shows frame rate and render latency of running games |
 | **Displays** | Resolution, refresh rate, variable refresh rate, HDR and brightness on KDE Plasma. A bad mode goes back by itself after 15 seconds |
@@ -95,12 +95,32 @@ Rows marked **Windows** display reference values from the profile and never chan
 * **Power Management Mode** requests a per-game performance boost through
   [VK_NV_low_latency2](https://docs.vulkan.org/refpages/latest/refpages/source/VkLatencySleepModeInfoNV.html)
   where available. Hardware clocks and the system PowerMizer policy remain under driver control.
-* **Texture Filtering** uses [Vulkan sampler settings](https://docs.vulkan.org/refpages/latest/refpages/source/VkSamplerCreateInfo.html).
-  High performance caps game-requested anisotropy at 2x, Performance and Sample Optimization at 4x.
-  An explicit filtering level takes priority. Trilinear Optimization selects the nearest mip level.
-  Only standard, linearly filtered mipmapped color textures are eligible.
-* **FXAA** can block driver FXAA in native OpenGL. **Fixed Refresh** requests that NVIDIA OpenGL disable VRR.
-  Steam games need the launch wrapper for these environment variables. Wayland display policy is set under **Display**.
+* **OpenGL and driver** lets you change how the driver yields CPU time while it waits. Under **Global Settings**,
+  you can also turn off the shader disk cache or choose a size from 1 to 100 GB. Sign out and back in to apply
+  the cache setting to your desktop session.
+* **FXAA** can block or allow driver FXAA in native OpenGL. Allow only works when FXAA is already enabled.
+  **Fixed Refresh** asks NVIDIA OpenGL to disable VRR. Steam games need the launch wrapper for these
+  [OpenGL environment variables](https://download.nvidia.com/XFree86/Linux-x86_64/570.86.16/README/openglenvvariables.html).
+  Wayland display policy is set under **Display**.
+
+### Texture filtering
+
+Open **Graphics → Show Legacy Settings → Anisotropic Filtering**. Choose **Off** to disable anisotropy
+on standard Vulkan samplers, **Application-controlled** to keep the game's request, or **2x, 4x, 8x or 16x**
+to request a fixed level where supported. In native OpenGL, Off disables NVIDIA's automatic filtering.
+
+![Anisotropic Filtering menu with Off selected for an example game](docs/filtering.png)
+
+* **Anisotropic Sample Optimization** limits application-controlled filtering to 2x, 4x or 8x.
+  **Performance** limits it to 4x and **High performance** to 2x. The lower limit wins. For example,
+  an 8x request with a 4x limit becomes 4x, while a 2x request stays at 2x. A fixed level overrides both limits.
+* **High quality** blends adjacent mip levels. **Trilinear Optimization** takes priority and selects the nearest level.
+* **Mip LOD Bias** ranges from −2 to +2 in half steps. Negative values sharpen textures and can cause shimmer.
+  **Negative LOD Bias → Clamp** prevents a negative bias, including one set by the game.
+
+These [Vulkan sampler settings](https://docs.vulkan.org/refpages/latest/refpages/source/VkSamplerCreateInfo.html)
+target standard, linearly filtered mipmapped textures. Special-purpose samplers such as shadow comparisons are
+left alone. Restart the game to recreate its samplers after changing filtering.
 
 ## How it works
 

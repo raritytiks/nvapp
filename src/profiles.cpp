@@ -75,6 +75,13 @@ QVariantList onOff(const QString &app)
     return {option("app", app), option("on", "On"), option("off", "Off")};
 }
 
+QString yieldMode(const QString &value)
+{
+    if (value == "usleep") return "USLEEP";
+    if (value == "nothing") return "NOTHING";
+    return "SCHED_YIELD";
+}
+
 bool write(const QString &path, const QByteArray &data, QString *error)
 {
     QDir().mkpath(QFileInfo(path).path());
@@ -136,8 +143,9 @@ Profiles::Profiles(int architecture, QObject *parent) : QObject(parent)
         Entry("imageScaling", "Image Scaling",
               "NVIDIA Image Scaling is separate from the sharpening control below.").readOnly(),
         Entry("fpsLimit", "Max Frame Rate",
-              "Caps FPS in the Vulkan layer. Off leaves any in-game or Steam limit in place.")
-            .slider(29, 360, 1, "Off", "FPS"),
+              "Cap the Vulkan layer at 10 to 1000 FPS. Type a number for an exact limit. "
+              "Off leaves any in-game or Steam limit in place.")
+            .slider(9, 1000, 1, "Off", "FPS"),
         Entry("gsync", "Monitor Technology",
               "Fixed Refresh requests no variable refresh in NVIDIA OpenGL games with nvapp-run. "
               "On Wayland, the compositor controls the display. See Display for its current policy.")
@@ -167,13 +175,16 @@ Profiles::Profiles(int architecture, QObject *parent) : QObject(parent)
 
     group("Legacy Settings", {
         Entry("anisotropy", "Anisotropic Filtering",
-              "Keeps textures sharp at shallow angles. An explicit level takes priority over filtering optimizations.")
-            .choice({option(0, "Application-controlled"), option(2, "2x"), option(4, "4x"),
-                     option(8, "8x"), option(16, "16x")}),
+              "Application-controlled keeps the game's choice subject to the filtering limits below. "
+              "Off disables anisotropy on standard Vulkan samplers. A fixed level overrides those limits. "
+              "OpenGL uses NVIDIA's automatic filtering setting.")
+            .choice({option(0, "Application-controlled"), option(1, "Off"), option(2, "2x"),
+                     option(4, "4x"), option(8, "8x"), option(16, "16x")}),
         Entry("fxaa", "Antialiasing - FXAA",
-              "Off blocks driver FXAA in native OpenGL. Steam games need nvapp-run for this option. "
-              "It has no effect on Vulkan, DXVK or the game's own post-processing.")
-            .choice({option("app", "Driver default"), option("off", "Off")}).launch(),
+              "Allow uses driver FXAA only if it is enabled on the system. Off blocks it. "
+              "This affects native OpenGL only. Steam games need nvapp-run.")
+            .choice({option("app", "Driver default"), option("on", "Allow if enabled"),
+                     option("off", "Off")}).launch(),
         Entry("transparencyAA", "Antialiasing - Transparency",
               "nvapp cannot force transparency antialiasing.").readOnly(),
         Entry("backgroundFps", "Background Application Max Frame Rate",
@@ -181,20 +192,30 @@ Profiles::Profiles(int architecture, QObject *parent) : QObject(parent)
         Entry("mfaa", "Multi-Frame Sampled AA (MFAA)",
               "nvapp cannot force MFAA.").readOnly(),
         Entry("sampleOptimization", "Texture Filtering - Anisotropic Sample Optimization",
-              "nvapp can cap application-requested anisotropy at 4x on eligible Vulkan textures. "
-              "This is an approximation of the Windows setting.")
-            .choice({option("off", "Off"), option("on", "On")}),
+              "Limit the game's anisotropy on Vulkan textures without raising lower values. "
+              "The lower of this limit and the Quality limit applies. A fixed filtering level takes priority.")
+            .choice({option("off", "Off"), option("2x", "2x limit"), option("on", "4x limit"),
+                     option("8x", "8x limit")}),
+        Entry("lodBias", "Texture Filtering - Mip LOD Bias",
+              "Override the game's mip bias on eligible Vulkan textures. Negative values sharpen textures "
+              "but may add shimmer. Positive values soften them. Negative LOD Bias can clamp this value.")
+            .choice({option("app", "Application-controlled"), option("-2", "-2.0"),
+                     option("-1.5", "-1.5"), option("-1", "-1.0"), option("-0.5", "-0.5"),
+                     option("0", "0.0"), option("0.5", "+0.5"), option("1", "+1.0"),
+                     option("1.5", "+1.5"), option("2", "+2.0")}),
         Entry("negativeLod", "Texture Filtering - Negative LOD Bias",
               "Clamp prevents a negative mip bias on eligible Vulkan texture samplers, reducing shimmer.")
             .choice({option("allow", "Allow"), option("clamp", "Clamp")}),
         Entry("textureQuality", "Texture Filtering - Quality",
-              "Vulkan approximation. High performance caps application-requested anisotropy at 2x, "
-              "Performance at 4x. Quality leaves the application in control. Explicit anisotropy wins.")
-            .choice({option("quality", "Quality"), option("performance", "Performance"),
+              "High quality blends adjacent mip levels unless Trilinear Optimization is on. "
+              "Quality keeps the game's filtering. Performance limits anisotropy to 4x and "
+              "High performance to 2x on eligible Vulkan textures. A fixed filtering level takes priority.")
+            .choice({option("quality", "Quality"), option("highQuality", "High quality"),
+                     option("performance", "Performance"),
                      option("highPerformance", "High performance")}),
         Entry("trilinear", "Texture Filtering - Trilinear Optimization",
               "On selects the nearest mip level for eligible Vulkan textures. This can cause visible transitions. "
-              "Off preserves the game's filtering.")
+              "Off leaves mip selection to the game or the Quality setting.")
             .choice({option("off", "Off"), option("on", "On")}),
     });
 
@@ -237,10 +258,18 @@ Profiles::Profiles(int architecture, QObject *parent) : QObject(parent)
               "Moves work of the OpenGL driver to a second processor core.")
             .choice(onOff("Driver default"))
             .launch(),
+        Entry("glYield", "OpenGL CPU yield",
+              "How the driver shares CPU time while it waits. A brief sleep can free CPU time for other "
+              "work. Never yield can increase CPU usage.")
+            .choice({option("app", "Driver default"), option("usleep", "Sleep briefly"),
+                     option("nothing", "Never yield")})
+            .launch(),
         Entry("shaderCache", "Shader cache size",
-              "How much disk space compiled shaders of OpenGL games may take. A larger cache "
-              "means less stutter in games you play now and then.")
-            .choice({option("app", "Driver default"), option("10", "10 GB"),
+              "Global disk cache for compiled OpenGL shaders. Off disables caching. Size changes "
+              "apply to new sessions and may cause shaders to be compiled again.")
+            .choice({option("app", "Driver default"), option("off", "Off"),
+                     option("1", "1 GB"), option("5", "5 GB"), option("10", "10 GB"),
+                     option("20", "20 GB"), option("50", "50 GB"),
                      option("100", "100 GB")})
             .session().globalOnly(),
         Entry("indicator", "Graphics API indicator",
@@ -450,7 +479,7 @@ Environment Profiles::environment(const QString &profile, bool sessionOnly) cons
     const QString vsync = get("vsync");
     if (vsync != "app")
         env["__GL_SYNC_TO_VBLANK"] = vsync == "off" || vsync == "fast" ? "0" : "1";
-    if (const int x = get("anisotropy").toInt(); x > 1)
+    if (const int x = get("anisotropy").toInt(); x >= 1)
         env["__GL_LOG_MAX_ANISO"] = QString::number(std::lround(std::log2(x)));
     if (get("gsync") == "off")
         env["__GL_VRR_ALLOWED"] = "0";
@@ -458,14 +487,17 @@ Environment Profiles::environment(const QString &profile, bool sessionOnly) cons
         env["__GL_SHARPEN_ENABLE"] = "1";
         env["__GL_SHARPEN_VALUE"] = QString::number(amount);
     }
-    if (get("fxaa") == "off")
-        env["__GL_ALLOW_FXAA_USAGE"] = "0";
+    flag("fxaa", "__GL_ALLOW_FXAA_USAGE");
     flag("threaded", "__GL_THREADED_OPTIMIZATIONS");
+    if (const QString mode = get("glYield"); mode != "app")
+        env["__GL_YIELD"] = yieldMode(mode);
     if (get("indicator") == "on")
         env["__GL_SHOW_GRAPHICS_OSD"] = "1";
-    if (const qint64 gb = get("shaderCache").toLongLong(); gb > 0) {
+    if (get("shaderCache") == "off") {
+        env["__GL_SHADER_DISK_CACHE"] = "0";
+    } else if (const qint64 gb = get("shaderCache").toLongLong(); gb > 0) {
+        env["__GL_SHADER_DISK_CACHE"] = "1";
         env["__GL_SHADER_DISK_CACHE_SIZE"] = QString::number(gb * 1000 * 1000 * 1000);
-        env["__GL_SHADER_DISK_CACHE_SKIP_CLEANUP"] = "1";
     }
 
     if (const QString preset = get("dlssPreset"); preset != "app") {
@@ -492,7 +524,8 @@ QByteArray Profiles::layerConfig() const
     static constexpr Field keys[] = {
         {"lowLatency", "low_latency", true}, {"fpsLimit", "fps_limit", true},
         {"vsync", "vsync", true}, {"anisotropy", "anisotropy", true}, {"power", "power"},
-        {"sampleOptimization", "sample_optimization"}, {"negativeLod", "negative_lod"},
+        {"sampleOptimization", "sample_optimization"}, {"lodBias", "lod_bias"},
+        {"negativeLod", "negative_lod"},
         {"textureQuality", "texture_quality"}, {"trilinear", "trilinear_optimization"}};
     QByteArray out = "# Written by nvapp\n";
     const auto section = [&](const QString &profile) {
@@ -527,8 +560,12 @@ QByteArray Profiles::driverProfiles() const
             const QString v = value(profile, "vsync").toString();
             add("GLSyncToVblank", v != "off" && v != "fast");
         }
-        if (const int x = value(profile, "anisotropy").toInt(); relevant("anisotropy") && x > 1)
-            add("GLLogMaxAniso", int(std::lround(std::log2(x))));
+        if (relevant("anisotropy")) {
+            const int x = value(profile, "anisotropy").toInt();
+            // Cancel a global automatic override when a game uses its own filtering.
+            if (x >= 1 || value(kGlobal, "anisotropy").toInt() > 0)
+                add("GLLogMaxAniso", x > 1 ? int(std::lround(std::log2(x))) : 0);
+        }
         if (relevant("gsync"))
             add("GLVRRAllowed", value(profile, "gsync").toString() != "off");
         if (relevant("sharpening")) {
@@ -540,6 +577,8 @@ QByteArray Profiles::driverProfiles() const
             add("GLAllowFXAAUsage", value(profile, "fxaa").toString() != "off");
         if (relevant("threaded"))
             add("GLThreadedOptimizations", value(profile, "threaded").toString() == "on");
+        if (relevant("glYield"))
+            add("GLYield", yieldMode(value(profile, "glYield").toString()));
         if (relevant("indicator"))
             add("GLShowGraphicsOSD", value(profile, "indicator").toString() == "on");
         return list;

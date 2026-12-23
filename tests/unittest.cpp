@@ -151,6 +151,111 @@ private slots:
         QCOMPARE(textureSampler(base, cfg, true, 8).mipLodBias, -1.0f);
     }
 
+    void anisotropyOff()
+    {
+        Profiles p(7);
+        const QString game = "exe:Game";
+        p.set("global", "anisotropy", 16);
+        p.set(game, "anisotropy", 1); // Off, distinct from application-controlled
+        VkSamplerCreateInfo base {};
+        base.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        base.minFilter = base.magFilter = VK_FILTER_LINEAR;
+        base.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        base.maxLod = 9;
+        base.anisotropyEnable = VK_TRUE;
+        base.maxAnisotropy = 8;
+        const auto apply = [&] { return textureSampler(base, read(p, "", "game"), true, 16); };
+        QVERIFY(!apply().anisotropyEnable);
+        QCOMPARE(p.environment(game)["__GL_LOG_MAX_ANISO"], "0");
+        const auto rules = QJsonDocument::fromJson(p.driverProfiles())["rules"].toArray();
+        QCOMPARE(rules[0]["profile"]["settings"][0]["k"].toString(), "GLLogMaxAniso");
+        QCOMPARE(rules[0]["profile"]["settings"][0]["v"].toInt(-1), 0);
+        QCOMPARE(p.environment("global")["__GL_LOG_MAX_ANISO"], "4");
+        base.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        QVERIFY(!apply().anisotropyEnable);
+        base.compareEnable = VK_TRUE;
+        QVERIFY(apply().anisotropyEnable);
+        base.compareEnable = VK_FALSE;
+        base.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        p.set(game, "anisotropy", 0);
+        QVERIFY(apply().anisotropyEnable);
+        QCOMPARE(apply().maxAnisotropy, 8.0f);
+        QVERIFY(!p.environment(game).contains("__GL_LOG_MAX_ANISO"));
+        p.reset(game, "anisotropy");
+        QCOMPARE(apply().maxAnisotropy, 16.0f);
+        p.set("global", "anisotropy", 1);
+        QVERIFY(!apply().anisotropyEnable);
+        QTest::qWait(250);
+        Profiles restored(7);
+        QCOMPARE(read(restored, "", "game").anisotropy, 1);
+    }
+
+    void filterOverrides()
+    {
+        Profiles p(7);
+        VkSamplerCreateInfo base {};
+        base.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        base.minFilter = base.magFilter = VK_FILTER_LINEAR;
+        base.maxLod = 6;
+        base.mipLodBias = 0.75f;
+        base.anisotropyEnable = VK_TRUE;
+        base.maxAnisotropy = 16;
+        const auto apply = [&] { return textureSampler(base, read(p, "9", "game"), true, 16); };
+        p.set("global", "sampleOptimization", "8x");
+        p.set("global", "textureQuality", "highQuality");
+        p.set("global", "lodBias", "-0.5");
+        QCOMPARE(apply().mipmapMode, VK_SAMPLER_MIPMAP_MODE_LINEAR);
+        QCOMPARE(apply().maxAnisotropy, 8.0f);
+        QCOMPARE(apply().mipLodBias, -0.5f);
+        QCOMPARE(textureSampler(base, read(p, "9", "game"), true, 16, 0.25f).mipLodBias, -0.25f);
+        p.set("steam:9", "negativeLod", "clamp");
+        p.set("steam:9", "sampleOptimization", "2x");
+        QCOMPARE(apply().mipLodBias, 0.0f);
+        QCOMPARE(apply().maxAnisotropy, 2.0f);
+        p.set("steam:9", "lodBias", "app");
+        p.set("steam:9", "anisotropy", 8);
+        p.set("steam:9", "trilinear", "on");
+        QCOMPARE(apply().mipLodBias, 0.75f);
+        QCOMPARE(apply().maxAnisotropy, 8.0f);
+        QCOMPARE(apply().mipmapMode, VK_SAMPLER_MIPMAP_MODE_NEAREST);
+        base.minFilter = VK_FILTER_NEAREST;
+        QCOMPARE(apply().maxAnisotropy, 16.0f);
+        base.minFilter = VK_FILTER_LINEAR;
+        p.set("steam:9", "lodBias", "0");
+        QCOMPARE(apply().mipLodBias, 0.0f);
+        p.set("steam:9", "lodBias", "nan");
+        QCOMPARE(apply().mipLodBias, 0.75f);
+        base.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        p.set("steam:9", "textureQuality", "performance");
+        p.reset("steam:9", "anisotropy");
+        QCOMPARE(apply().maxAnisotropy, 2.0f);
+        p.reset("steam:9", "sampleOptimization");
+        QCOMPARE(apply().maxAnisotropy, 4.0f);
+    }
+
+    void openGlOptions()
+    {
+        Profiles p(7);
+        p.set("global", "shaderCache", "off");
+        QCOMPARE(p.environment("global", true)["__GL_SHADER_DISK_CACHE"], "0");
+        QVERIFY(!p.environment("global").contains("__GL_SHADER_DISK_CACHE_SIZE"));
+        p.set("global", "shaderCache", "5");
+        QCOMPARE(p.environment("global", true)["__GL_SHADER_DISK_CACHE_SIZE"], "5000000000");
+        QCOMPARE(p.environment("global", true)["__GL_SHADER_DISK_CACHE"], "1");
+        p.set("global", "fxaa", "off");
+        p.set("exe:Game", "fxaa", "on");
+        p.set("exe:Game", "glYield", "usleep");
+        const auto env = p.environment("exe:Game");
+        QCOMPARE(env["__GL_ALLOW_FXAA_USAGE"], "1");
+        QCOMPARE(env["__GL_YIELD"], "USLEEP");
+        QVERIFY(!p.environment("global").contains("__GL_YIELD"));
+        QVERIFY(p.driverProfiles().contains("GLYield"));
+        p.set("exe:Game", "glYield", "nothing");
+        QCOMPARE(p.environment("exe:Game")["__GL_YIELD"], "NOTHING");
+        p.reset("exe:Game", "glYield");
+        QVERIFY(!p.environment("exe:Game").contains("__GL_YIELD"));
+    }
+
     void layerLeavesDesktopAlone()
     {
         Profiles p(7);
@@ -281,6 +386,8 @@ private slots:
         Profiles p(7);
         p.set("global", "dlssUpgrade", "on");
         p.set("steam:5", "sharpening", 30);
+        p.set("steam:5", "anisotropy", 1);
+        p.set("steam:5", "glYield", "usleep");
         p.set("steam:5", "dlssUpgrade", "app");
         p.writeFiles();
         const auto environment = [&](const QString &app) {
@@ -294,6 +401,9 @@ private slots:
             return QString::fromUtf8(process.readAllStandardOutput()).split('\n');
         };
         const QStringList own = environment("5"), other = environment("6");
+        QVERIFY(own.contains("__GL_LOG_MAX_ANISO=0"));
+        QVERIFY(own.contains("__GL_YIELD=USLEEP"));
+        QVERIFY(!other.contains("__GL_YIELD=USLEEP"));
         QVERIFY(own.contains("__GL_SHARPEN_VALUE=30"));
         QVERIFY(!own.contains("PROTON_DLSS_UPGRADE=1"));
         QVERIFY(other.contains("PROTON_DLSS_UPGRADE=1"));

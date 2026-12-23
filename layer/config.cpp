@@ -1,6 +1,7 @@
 #include "config.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -68,11 +69,20 @@ void assign(Settings &s, const std::string &key, const std::string &value)
     } else if (key == "power") {
         s.preferPerformance = value == "max";
     } else if (key == "texture_quality") {
+        s.highQuality = value == "highQuality";
         s.anisotropyCap = value == "highPerformance" ? 2 : value == "performance" ? 4 : 0;
+    } else if (key == "lod_bias") {
+        s.lodBias.reset();
+        float bias;
+        const auto end = value.data() + value.size();
+        const auto result = std::from_chars(value.data(), end, bias);
+        if (result.ec == std::errc{} && result.ptr == end && bias >= -2 && bias <= 2)
+            s.lodBias = bias;
     } else if (key == "negative_lod") {
         s.clampNegativeLod = value == "clamp";
     } else if (key == "sample_optimization") {
-        s.sampleOptimization = value == "on";
+        // Existing profiles use "on" for the original 4x limit.
+        s.sampleCap = value == "on" ? 4 : value == "2x" ? 2 : value == "8x" ? 8 : 0;
     } else if (key == "trilinear_optimization") {
         s.trilinearOptimization = value == "on";
     }
