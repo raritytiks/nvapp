@@ -4,6 +4,7 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc="Settings for NVIDIA graphics cards: low latency, frame rate, displays and tuning"
 arch=(x86_64)
+url="https://github.com/raritytiks/nvapp"
 license=(MIT)
 depends=(qt6-declarative qt6-svg polkit nvidia-utils hicolor-icon-theme)
 makedepends=(cmake ninja vulkan-headers vulkan-icd-loader)
