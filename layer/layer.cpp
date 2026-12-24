@@ -1,6 +1,7 @@
 // Vulkan layer that applies the settings to a game: low latency, frame limits,
 // V-Sync, texture filtering and transparency antialiasing. Also covers DirectX
-// games, because DXVK and VKD3D-Proton translate them to Vulkan.
+// games, because DXVK and VKD3D-Proton translate them to Vulkan. Both have a queue
+// of their own in front of it, which only their settings can shorten (nvapp-run).
 //
 // Low latency has two ways:
 //  - Reflex (Ultra): the driver decides how long the game waits before it starts
@@ -8,8 +9,8 @@
 //    the layer sets the markers the driver needs. With V-Sync that alone does
 //    not help, frames then wait at the display. So the queue is limited as well.
 //  - Queue limit (On, or if the driver has no Reflex): the game waits until the
-//    previous frame is on the display (VK_KHR_present_wait), or at least until
-//    the GPU has finished it. So no more than one frame is on its way.
+//    previous frame is on the display (VK_KHR_present_wait), or without V-Sync
+//    until the GPU has finished it. So no more than one frame is on its way.
 
 #include "config.h"
 #include "focus.h"
@@ -243,6 +244,7 @@ struct Swapchain {
     VkSurfaceKHR surface = VK_NULL_HANDLE;
     bool forceMode = false;
     VkPresentModeKHR mode {};  // that the frames are presented with
+    std::atomic<bool> skipWait = false; // the game believes that it runs with V-Sync
     // Reflex
     bool reflex = false;       // created with latency support
     bool gameReflex = false;   // the game sets markers or sleeps by itself
@@ -299,6 +301,7 @@ struct Device {
     PFN_vkDestroySemaphore destroySemaphore;
     PFN_vkWaitSemaphores waitSemaphores;
     PFN_vkWaitForPresentKHR waitForPresent;
+    PFN_vkWaitForPresent2KHR waitForPresent2;
     PFN_vkSetLatencySleepModeNV setSleepMode;
     PFN_vkLatencySleepNV latencySleep;
     PFN_vkSetLatencyMarkerNV setMarker;
@@ -712,8 +715,9 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physical,
     load(device->resetFences, "vkResetFences");
     load(device->createSemaphore, "vkCreateSemaphore");
     load(device->destroySemaphore, "vkDestroySemaphore");
+    load(device->waitForPresent, "vkWaitForPresentKHR");
+    load(device->waitForPresent2, "vkWaitForPresent2KHR");
     if (presentWait) {
-        load(device->waitForPresent, "vkWaitForPresentKHR");
         device->presentWait = device->waitForPresent;
     }
     if (reflex) {
@@ -756,6 +760,11 @@ VKAPI_ATTR void VKAPI_CALL DestroyDevice(VkDevice handle, const VkAllocationCall
 
 // ---------------------------------------------------------------------------
 // Swapchain: V-Sync and preparation for low latency
+
+bool waitsForDisplay(VkPresentModeKHR mode)
+{
+    return mode == VK_PRESENT_MODE_FIFO_KHR || mode == VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+}
 
 bool chooseMode(Device *device, VkSurfaceKHR surface, VSync vsync, VkPresentModeKHR *mode)
 {
@@ -815,6 +824,7 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateSwapchainKHR(VkDevice handle,
     if (config.active && chooseMode(device, info->surface, config.vsync, &swapchain->mode)) {
         swapchain->forceMode = true;
         changed.presentMode = swapchain->mode;
+        swapchain->skipWait = waitsForDisplay(info->presentMode) && !waitsForDisplay(swapchain->mode);
         // The game may announce several modes to switch between them later
         if (auto *modes = findInChain<VkSwapchainPresentModesCreateInfoEXT>(
                 info->pNext, VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_EXT)) {
@@ -1021,9 +1031,11 @@ VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPresentInf
             if (other && other->forceMode)
                 modes[i] = other->mode;
         }
-        modeList.set(own->pPresentModes, modes.data());
-        if (!s->forceMode)
+        if (s->forceMode)
+            s->skipWait = waitsForDisplay(own->pPresentModes[0]) && !waitsForDisplay(s->mode);
+        else
             s->mode = modes[0];
+        modeList.set(own->pPresentModes, modes.data());
     }
 
     const int fpsLimit = currentLimit(device->instance, s->surface, config);
@@ -1066,7 +1078,7 @@ VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPresentInf
         if (s->lastPresent)
             s->intervalUs += (int64_t((now - s->lastPresent) / 1000) - int64_t(s->intervalUs)) / 16;
         s->lastPresent = now;
-        if (s->mode == VK_PRESENT_MODE_FIFO_KHR || s->mode == VK_PRESENT_MODE_FIFO_RELAXED_KHR) {
+        if (waitsForDisplay(s->mode)) {
             // The next frame can only start after this one is shown if it is
             // ready long before the refresh after that. Otherwise every second
             // refresh would be missed.
@@ -1084,7 +1096,9 @@ VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPresentInf
         mode = kModeGame;
     } else if (limit && result >= 0) {
         const bool wholeFrame = config.lowLatency != LowLatency::On;
-        if (!waitUntilShown(device, handle, *s, wholeFrame ? id : previousId))
+        // Frames only wait for the display with V-Sync. Without it, waiting until
+        // one is shown would cost frame rate and make the frames uneven.
+        if (!waitsForDisplay(s->mode) || !waitUntilShown(device, handle, *s, wholeFrame ? id : previousId))
             limitQueue(device, queue, *s, wholeFrame);
         mode = kModeQueue;
     }
@@ -1093,6 +1107,37 @@ VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue queue, const VkPresentInf
 
     session().present(mode, fpsLimit, s->size);
     return result;
+}
+
+// With V-Sync, DXVK and VKD3D-Proton wait until a frame is on the display before
+// they let the game go on. If the layer has switched V-Sync off they don't know,
+// and would still hold the game to the refresh rate.
+uint64_t waitTimeout(Device *device, VkSwapchainKHR handle, uint64_t timeout, bool *skip)
+{
+    const Swapchain *const s = device->find(handle);
+    *skip = s && s->skipWait;
+    return *skip ? 0 : timeout;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL WaitForPresentKHR(VkDevice handle, VkSwapchainKHR swapchain,
+                                                 uint64_t id, uint64_t timeout)
+{
+    Device *device = findDevice(handle);
+    bool skip = false;
+    timeout = waitTimeout(device, swapchain, timeout, &skip);
+    const VkResult result = device->waitForPresent(handle, swapchain, id, timeout);
+    return skip && result == VK_TIMEOUT ? VK_SUCCESS : result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL WaitForPresent2KHR(VkDevice handle, VkSwapchainKHR swapchain,
+                                                  const VkPresentWait2InfoKHR *info)
+{
+    Device *device = findDevice(handle);
+    bool skip = false;
+    VkPresentWait2InfoKHR changed = *info;
+    changed.timeout = waitTimeout(device, swapchain, info->timeout, &skip);
+    const VkResult result = device->waitForPresent2(handle, swapchain, &changed);
+    return skip && result == VK_TIMEOUT ? VK_SUCCESS : result;
 }
 
 // The first submit after the start of a frame ends the part of the CPU
@@ -1286,7 +1331,7 @@ const Hook kDeviceHooks[] = {
     HOOK(DestroySwapchainKHR), HOOK(QueuePresentKHR), HOOK(QueueSubmit), HOOK(QueueSubmit2),
     HOOK(QueueSubmit2KHR), HOOK(CreateSampler), HOOK(SetLatencySleepModeNV), HOOK(LatencySleepNV),
     HOOK(SetLatencyMarkerNV), HOOK(CreateShaderModule), HOOK(DestroyShaderModule),
-    HOOK(CreateGraphicsPipelines),
+    HOOK(CreateGraphicsPipelines), HOOK(WaitForPresentKHR), HOOK(WaitForPresent2KHR),
 };
 #undef HOOK
 
