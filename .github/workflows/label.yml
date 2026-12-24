@@ -1,13 +1,18 @@
-# Marks pull requests that change sensitive parts. Uses the rules of the main
-# branch, so a pull request cannot switch it off. This workflow may write to pull
-# requests: it must never check out or run anything from them.
+# Marks pull requests that change sensitive parts. Starts together with the check
+# of a pull request, but always in the version of the main branch, so a pull
+# request cannot change or skip it. This workflow may write to pull requests: it
+# must never check out or run anything from them.
 name: Label
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: [Check]
+    types: [requested, completed]
 
 permissions: {}
+
+concurrency:
+  group: label
 
 jobs:
   label:
@@ -18,6 +23,20 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+      # The event does not say which pull request it was if that comes from a fork
+      - name: Find open pull requests
+        id: open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          {
+            echo 'numbers<<END'
+            gh pr list --repo "$REPOSITORY" --state open --limit 50 --json number --jq '.[].number'
+            echo 'END'
+          } >> "$GITHUB_OUTPUT"
+      - if: steps.open.outputs.numbers != ''
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
         with:
+          pr-number: ${{ steps.open.outputs.numbers }}
           sync-labels: true
