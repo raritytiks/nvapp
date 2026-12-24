@@ -536,8 +536,12 @@ private slots:
             QCOMPARE(p.launchSettings("global"), QStringList {"Image sharpening"});
             QVERIFY(file(".nv/nvidia-application-profiles-rc.d/60-nvapp").contains("GLSyncToVblank"));
         }
+        // An update of the app may need more variables for the same settings
+        const QString variables = m_home.path() + "/.config/nvapp/env/global.env";
+        QVERIFY(QFile::remove(variables));
         Profiles again({7});
         QVERIFY(again.enabled());
+        QTRY_VERIFY(QFile::exists(variables));
         QCOMPARE(again.value("global", "vsync").toString(), "off");
         again.setEnabled(false);
         QVERIFY(file(manifest).isEmpty());

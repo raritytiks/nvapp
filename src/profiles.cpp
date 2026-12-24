@@ -324,8 +324,11 @@ Profiles::Profiles(const Computer &computer, QObject *parent) : QObject(parent),
             writeFiles();
     });
     load();
-    if (m_enabled)
-        installLayer(); // the app may have been updated
+    if (m_enabled) {
+        // The app may have been updated, and write other files for the same settings
+        installLayer();
+        m_writer.start();
+    }
 }
 
 QString Profiles::runCommand() const
