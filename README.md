@@ -4,6 +4,9 @@
 
 [![Check](https://github.com/raritytiks/nvapp/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/raritytiks/nvapp/actions/workflows/check.yml)
 
+**[Download](https://github.com/raritytiks/nvapp/releases/latest)** for Arch Linux, Debian, Ubuntu and Fedora ·
+[Installation](#installation) · [Changes](CHANGELOG.md)
+
 A native Linux desktop app for NVIDIA graphics cards. It brings together what the control panel on Windows
 offers and what is scattered over environment variables, config files and command line tools on Linux: low
 latency mode, frame rate limit, V-Sync, DLSS overrides, displays, power and clocks. For all games, or for each
@@ -219,6 +222,7 @@ On one computer with a GeForce RTX 3090, driver 620.85.02 with the open kernel m
 - The settings logic and all generated files, by unit tests.
 - Installing the packages and starting the app on Debian 13, Ubuntu 26.04, Fedora 44 and 45 and Arch Linux, in containers
   without an NVIDIA card. With one, only the Arch package was started.
+- On Debian 13, for every change: building the package and the unit tests.
 - On Arch Linux without an NVIDIA card, for every change: building, the unit tests, every page, and the frame limit with
   Mesa's software renderer.
 

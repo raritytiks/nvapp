@@ -127,6 +127,7 @@ install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/nvapp)
 install(TARGETS nvapp nvapp-run RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(TARGETS nvapp-helper RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR}/nvapp)
 install(FILES data/nvapp.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES data/io.github.raritytiks.nvapp.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 install(FILES data/nvapp.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 configure_file(data/nvapp.policy.in nvapp.policy @ONLY)
 configure_file(data/nvapp-tuning.service.in nvapp-tuning.service @ONLY)
@@ -154,6 +155,6 @@ set(CPACK_RPM_PACKAGE_RELEASE_DIST ON)
 set(CPACK_RPM_PACKAGE_REQUIRES "polkit, hicolor-icon-theme")
 set(CPACK_RPM_PACKAGE_SUGGESTS "libkscreen, gamescope")
 set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
-  /usr/lib/systemd /usr/lib/systemd/system /usr/share/applications /usr/share/licenses /usr/share/polkit-1 /usr/share/polkit-1/actions
+  /usr/lib/systemd /usr/lib/systemd/system /usr/share/applications /usr/share/metainfo /usr/share/licenses /usr/share/polkit-1 /usr/share/polkit-1/actions
   /usr/share/icons /usr/share/icons/hicolor /usr/share/icons/hicolor/scalable /usr/share/icons/hicolor/scalable/apps)
 include(CPack)

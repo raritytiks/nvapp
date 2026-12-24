@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.raritytiks.nvapp</id>
+  <name>nvapp</name>
+  <summary>Settings for NVIDIA graphics cards</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.raritytiks">
+    <name>nvapp contributors</name>
+  </developer>
+  <description>
+    <p>Low latency mode, frame limit, V-Sync, DLSS overrides, displays, power and clocks in one place, for all games or for each one.</p>
+    <p>nvapp has only been tested on a GeForce RTX 3090. It needs NVIDIA's own driver. It is an independent project, not made, supported or approved by NVIDIA.</p>
+  </description>
+  <launchable type="desktop-id">nvapp.desktop</launchable>
+  <url type="homepage">https://github.com/raritytiks/nvapp</url>
+  <url type="bugtracker">https://github.com/raritytiks/nvapp/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Settings of one game</caption>
+      <image>https://raw.githubusercontent.com/raritytiks/nvapp/v0.1.0/docs/graphics.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Live charts and tuning</caption>
+      <image>https://raw.githubusercontent.com/raritytiks/nvapp/v0.1.0/docs/performance.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-24">
+      <url>https://github.com/raritytiks/nvapp/releases/tag/v0.1.0</url>
+    </release>
+  </releases>
+</component>

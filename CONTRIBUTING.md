@@ -16,7 +16,7 @@ By contributing you agree that your work is published under the [MIT license](LI
 
 ## Checks
 
-Every pull request is built and tested on Arch Linux without an NVIDIA card. You can run the same on your computer:
+Every pull request is built and tested on Arch Linux and Debian 13, without an NVIDIA card. You can run the same on your computer:
 
 ```sh
 bash .github/check-files.sh
@@ -25,3 +25,9 @@ bash .github/check-build.sh
 
 The second needs the packages listed in `.github/workflows/check.yml`. For a first pull request, a maintainer starts the
 checks by hand. Every change is read by a maintainer before it is merged.
+
+## Releases
+
+For maintainers: set the version in `CMakeLists.txt`, `packaging/PKGBUILD` and `data/*.metainfo.xml`, describe it in
+`CHANGELOG.md`, and push the tag `v<version>`. GitHub then builds the packages and drafts a release. Install the packages
+from the draft before you publish it, a published release cannot be changed any more.
