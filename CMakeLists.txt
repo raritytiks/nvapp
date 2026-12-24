@@ -72,6 +72,7 @@ qt_add_qml_module(nvapp-ui
     src/games.cpp src/games.h src/gpu.cpp src/gpu.h src/items.cpp src/items.h src/nvml.cpp src/nvml.h
     src/paths.cpp src/paths.h src/profiles.cpp src/profiles.h src/vibrance.cpp src/vibrance.h
   NO_LINT
+  NO_CACHEGEN # that code only runs with the version of Qt it was built with
 )
 target_include_directories(nvapp-ui PUBLIC src)
 file(GLOB ICONS RELATIVE ${CMAKE_SOURCE_DIR} CONFIGURE_DEPENDS qml/icons/*.svg)
@@ -131,3 +132,28 @@ configure_file(data/nvapp.policy.in nvapp.policy @ONLY)
 configure_file(data/nvapp-tuning.service.in nvapp-tuning.service @ONLY)
 install(FILES ${CMAKE_BINARY_DIR}/nvapp.policy DESTINATION ${CMAKE_INSTALL_DATADIR}/polkit-1/actions)
 install(FILES ${CMAKE_BINARY_DIR}/nvapp-tuning.service DESTINATION lib/systemd/system)
+
+# --- Packages for Debian and Fedora:  cpack -G DEB  or  cpack -G RPM  (Arch: packaging/PKGBUILD)
+set(CPACK_PACKAGE_NAME nvapp)
+set(CPACK_PACKAGE_CONTACT "nvapp contributors <noreply@nvapp.invalid>")
+set(CPACK_PACKAGE_VENDOR "nvapp contributors")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Settings for NVIDIA graphics cards: low latency, frame rate, displays and tuning")
+set(CPACK_PACKAGE_DESCRIPTION "Puts the settings of the NVIDIA driver in one place, for all games or for each one. Not affiliated with NVIDIA.")
+set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/raritytiks/nvapp")
+set(CPACK_PACKAGING_INSTALL_PREFIX ${CMAKE_INSTALL_PREFIX})
+set(CPACK_STRIP_FILES ON)
+set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+set(CPACK_DEBIAN_PACKAGE_SECTION utils)
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "qml6-module-qtcore, qml6-module-qtquick, qml6-module-qtquick-dialogs, qml6-module-qtquick-templates, pkexec, polkitd")
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "libkscreen-bin")
+set(CPACK_DEBIAN_PACKAGE_SUGGESTS "gamescope")
+set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
+set(CPACK_RPM_PACKAGE_LICENSE MIT)
+set(CPACK_RPM_PACKAGE_RELEASE_DIST ON)
+set(CPACK_RPM_PACKAGE_REQUIRES "polkit, hicolor-icon-theme")
+set(CPACK_RPM_PACKAGE_SUGGESTS "libkscreen, gamescope")
+set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
+  /usr/lib/systemd /usr/lib/systemd/system /usr/share/applications /usr/share/licenses /usr/share/polkit-1 /usr/share/polkit-1/actions
+  /usr/share/icons /usr/share/icons/hicolor /usr/share/icons/hicolor/scalable /usr/share/icons/hicolor/scalable/apps)
+include(CPack)

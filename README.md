@@ -52,9 +52,24 @@ Without V-Sync there is less to gain. With the graphics card as the limit, the D
 
 ## Installation
 
-You need NVIDIA's own driver with its Vulkan part (not Nouveau), Qt 6.8 or newer (Quick, SVG), polkit, CMake, Ninja, a
-C++20 compiler and the Vulkan headers. For 32-bit games the compiler must be able to build 32-bit programs,
-otherwise that part is left out.
+You need a 64-bit PC and NVIDIA's own driver with its Vulkan part (not Nouveau).
+
+Packages are on the [releases page](https://github.com/raritytiks/nvapp/releases):
+
+| System | Install |
+|---|---|
+| Arch Linux and relatives | `sudo pacman -U nvapp-*.pkg.tar.zst` |
+| Debian 13, Ubuntu 26.04 and newer | `sudo apt install ./nvapp_*.deb` |
+| Fedora 44 and newer | `sudo dnf install ./nvapp-*.rpm` |
+
+They are built by GitHub from this source. `gh attestation verify <file> --repo raritytiks/nvapp` checks that.
+
+To remove nvapp again, turn off "Game settings" in the app first.
+
+### Building it yourself
+
+You need Qt 6.8 or newer (Quick, SVG), polkit, CMake, Ninja, a C++20 compiler and the Vulkan headers. For 32-bit games
+the compiler must be able to build 32-bit programs, otherwise that part is left out.
 
 **Arch Linux and relatives**
 
@@ -71,7 +86,7 @@ cmake --build build
 sudo cmake --install build
 ```
 
-To remove it again: turn off "Game settings" in the app first, then run `sudo xargs rm < build/install_manifest.txt`.
+To remove it again, run `sudo xargs rm < build/install_manifest.txt`.
 
 To try it without installing, run `build/nvapp`. Applying the tuning at every start needs the installation.
 
@@ -202,6 +217,8 @@ On one computer with a GeForce RTX 3090, driver 620.85.02 with the open kernel m
 - Reading and setting digital vibrance with driver 620.85.02.
 - Reading all values of the graphics card, the Steam library and the displays.
 - The settings logic and all generated files, by unit tests.
+- Installing the packages and starting the app on Debian 13, Ubuntu 26.04, Fedora 44 and 45 and Arch Linux, in containers
+  without an NVIDIA card. With one, only the Arch package was started.
 - On Arch Linux without an NVIDIA card, for every change: building, the unit tests, every page, and the frame limit with
   Mesa's software renderer.
 

@@ -1,0 +1,72 @@
+# Builds the packages. For a version tag (v1.2.3) they become a draft release,
+# which a maintainer looks at and publishes. Started by hand it only builds them.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  package:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - { name: Debian and Ubuntu, image: "debian:13" }
+          - { name: Fedora, image: "fedora:44" }
+          - { name: Arch Linux, image: "archlinux:base-devel" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag has to match the version
+        if: github.ref_type == 'tag'
+        run: |
+          grep -qF "project(nvapp VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt
+          grep -qxF "pkgver=${GITHUB_REF_NAME#v}" packaging/PKGBUILD
+      - name: Build
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          mkdir packages
+          docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" "$IMAGE" bash /src/packaging/build.sh /out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ strategy.job-index }}
+          path: packages/*
+          if-no-files-found: error
+
+  release:
+    name: Draft the release
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Checksums
+        run: cd packages && sha256sum -- * | tee ../SHA256SUMS && mv ../SHA256SUMS .
+      # Proves that the files come from this repository:  gh attestation verify <file> --repo <repository>
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: packages/*
+      - name: Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" packages/* --repo "$GITHUB_REPOSITORY"
+          --verify-tag --draft --generate-notes --title "nvapp ${GITHUB_REF_NAME#v}"
