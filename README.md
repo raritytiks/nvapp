@@ -1,4 +1,8 @@
+![nvapp, a native Linux settings app for NVIDIA graphics cards](docs/banner.png)
+
 # nvapp
+
+[![Check](https://github.com/raritytiks/nvapp/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/raritytiks/nvapp/actions/workflows/check.yml)
 
 A native Linux desktop app for NVIDIA graphics cards. It brings together what the control panel on Windows
 offers and what is scattered over environment variables, config files and command line tools on Linux: low
@@ -186,6 +190,8 @@ On one computer with a GeForce RTX 3090, driver 620.85.02 with the open kernel m
 - Reading and setting digital vibrance with driver 620.85.02.
 - Reading all values of the graphics card, the Steam library and the displays.
 - The settings logic and all generated files, by unit tests.
+- On Arch Linux without an NVIDIA card, for every change: building, the unit tests, every page, and the frame limit with
+  Mesa's software renderer.
 
 Not tested yet:
 
@@ -216,7 +222,8 @@ ctest --test-dir build
 | `cuda/` | the CUDA fallback |
 | `tests/` | unit tests, `layertest` (measures the layer), `cutouttest` (transparency antialiasing), `cudatest` (CUDA fallback), `uishots` (takes a picture of every page) |
 
-Reports from other cards are welcome, also when everything works.
+Every pull request is built and tested automatically, see [CONTRIBUTING.md](CONTRIBUTING.md). Reports from other cards are
+welcome, also when everything works. Please report security problems [privately](SECURITY.md).
 
 ## License and trademarks
 
