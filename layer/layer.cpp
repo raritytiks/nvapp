@@ -32,6 +32,16 @@ using xcb_visualid_t = uint32_t;
 #include <vulkan/vulkan_xcb.h>
 #include <vulkan/vulkan_xlib.h>
 
+#ifndef VK_KHR_present_wait2 // came with the headers of 1.4.317
+struct VkPresentWait2InfoKHR {
+    VkStructureType sType;
+    const void *pNext;
+    uint64_t presentId;
+    uint64_t timeout;
+};
+using PFN_vkWaitForPresent2KHR = VkResult(VKAPI_PTR *)(VkDevice, VkSwapchainKHR, const VkPresentWait2InfoKHR *);
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <cstring>
