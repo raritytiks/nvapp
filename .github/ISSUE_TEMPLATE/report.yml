@@ -1,0 +1,31 @@
+name: Problem, or a report from another card
+description: Something does not work, or you tried nvapp on another graphics card
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: For a problem, also what you expected and how to make it happen again. For another card, what works and what does not.
+    validations:
+      required: true
+  - type: input
+    id: card
+    attributes:
+      label: Graphics card and driver version
+      description: Both are on the Driver page of nvapp, and in the output of nvidia-smi.
+      placeholder: GeForce RTX 3090, 620.85.02
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Distribution and desktop
+      placeholder: Arch Linux, KDE Plasma 6.8 on Wayland
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: Start nvapp in a terminal and copy what it prints. Remove your user name and other private details first.
+      render: text

@@ -1,0 +1,20 @@
+"runs as root":
+  - changed-files:
+      - any-glob-to-any-file:
+          - helper/**
+          - src/nvml.*
+          - data/*.in
+
+"loaded into games":
+  - changed-files:
+      - any-glob-to-any-file:
+          - layer/**
+          - cuda/**
+          - run/**
+
+"build and checks":
+  - changed-files:
+      - any-glob-to-any-file:
+          - .github/**
+          - packaging/**
+          - CMakeLists.txt
