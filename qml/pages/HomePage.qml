@@ -63,7 +63,7 @@ Page {
         Row {
             id: tiles
             width: parent.width
-            readonly property var entries: [
+            readonly property var entries: !Gpu.available ? [] : [
                 { name: "Load", value: page.status.load + "%", part: page.status.load / 100,
                   note: page.status.performanceState >= 0 ? "State P" + page.status.performanceState : "" },
                 { name: "Temperature", value: page.status.temperature + "°C",
@@ -80,7 +80,7 @@ Page {
                   note: "Memory " + page.status.memoryClock + " MHz" },
             ]
             Repeater {
-                model: 5
+                model: Gpu.available ? 5 : 0
                 Item {
                     id: tile
                     required property int index

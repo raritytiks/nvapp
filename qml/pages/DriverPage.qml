@@ -48,15 +48,16 @@ Page {
                 model: [
                     ["Graphics card", Gpu.info.name], ["Kernel module", Driver.module], ["Kernel", Driver.kernel],
                     ["VBIOS", Gpu.info.vbios],
-                    ["Connection", Gpu.status.pcie + (Gpu.info.maxPcie === Gpu.status.pcie ? "" : " of " + Gpu.info.maxPcie)],
-                    ["Resizable BAR", Gpu.info.resizableBar ? "On" : "Off"],
+                    ["Connection", !Gpu.available ? "" : Gpu.status.pcie
+                                   + (Gpu.info.maxPcie === Gpu.status.pcie ? "" : " of " + Gpu.info.maxPcie)],
+                    ["Resizable BAR", !Gpu.available ? "" : Gpu.info.resizableBar ? "On" : "Off"],
                 ]
                 Column {
                     required property var modelData
                     width: parent.width / 3
                     spacing: 3
                     Label { text: parent.modelData[0]; font.pixelSize: Theme.small; color: Theme.text2 }
-                    Label { width: parent.width - 16; text: parent.modelData[1]; font.weight: Font.Medium }
+                    Label { width: parent.width - 16; text: parent.modelData[1] || "–"; font.weight: Font.Medium }
                 }
             }
         }

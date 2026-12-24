@@ -46,18 +46,18 @@ Page {
         columns: width > 760 ? 3 : 2
         spacing: 14
         readonly property real cell: (width - spacing * (columns - 1)) / columns
-        LiveChart { width: parent.cell; title: "Load"; unit: "%"; values: Gpu.history.load }
-        LiveChart { width: parent.cell; title: "Temperature"; unit: "°C"; values: Gpu.history.temperature
+        LiveChart { width: parent.cell; title: "Load"; unit: "%"; values: Gpu.history.load ?? [] }
+        LiveChart { width: parent.cell; title: "Temperature"; unit: "°C"; values: Gpu.history.temperature ?? []
                     reference: page.tuning.temperature?.available ? page.tuning.temperature.value : 0
                     referenceName: "Target" }
-        LiveChart { width: parent.cell; title: "Power"; unit: "W"; values: Gpu.history.power
+        LiveChart { width: parent.cell; title: "Power"; unit: "W"; values: Gpu.history.power ?? []
                     maximum: Math.max(100, Math.ceil((Gpu.status.powerLimit * 1.1) / 50) * 50)
-                    reference: Gpu.status.powerLimit; referenceName: "Limit" }
-        LiveChart { width: parent.cell; title: "Core clock"; unit: "MHz"; values: Gpu.history.coreClock
+                    reference: Gpu.status.powerLimit ?? 0; referenceName: "Limit" }
+        LiveChart { width: parent.cell; title: "Core clock"; unit: "MHz"; values: Gpu.history.coreClock ?? []
                     maximum: Math.ceil(Gpu.info.maxCoreClock / 500) * 500 }
-        LiveChart { width: parent.cell; title: "Video memory"; unit: "GB"; decimals: 1; values: Gpu.history.memory
+        LiveChart { width: parent.cell; title: "Video memory"; unit: "GB"; decimals: 1; values: Gpu.history.memory ?? []
                     maximum: Math.max(1, Math.round(Gpu.status.memoryTotal)) }
-        LiveChart { width: parent.cell; title: "Fan"; unit: "%"; values: Gpu.history.fan }
+        LiveChart { width: parent.cell; title: "Fan"; unit: "%"; values: Gpu.history.fan ?? [] }
     }
 
     Item {
