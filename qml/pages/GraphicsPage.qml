@@ -283,8 +283,11 @@ Item {
             readonly property bool program: page.profile.startsWith("exe:")
             readonly property string command: program ? Profiles.runCommand.replace(" %command%", "") : Profiles.runCommand
             readonly property bool fxaaOnly: page.launch.length === 1 && page.launch[0] === "Antialiasing - FXAA"
-            title: fxaaOnly ? "FXAA applies to native OpenGL only" : "Launch option needed"
+            readonly property bool latencyOnly: page.launch.length === 1 && page.launch[0] === "Low Latency Mode"
+            title: fxaaOnly ? "FXAA applies to native OpenGL only"
+                            : latencyOnly ? "Launch option needed for DirectX games" : "Launch option needed"
             text: (fxaaOnly ? "Vulkan and DXVK games can ignore this. For OpenGL, use nvapp-run."
+                            : latencyOnly ? "Vulkan games have Low Latency Mode without it. DirectX games also need nvapp-run."
                             : page.launch.join(", ") + (page.launch.length > 1 ? " need " : " needs ") + "nvapp-run.")
                   + (program ? " Place it before the executable." : " In Steam, wrap %command% and keep your other options.")
                   + "\n" + command

@@ -442,6 +442,48 @@ private slots:
         QCOMPARE(p.launchSettings("steam:1"), (QStringList {"DLSS model", "Image sharpening"}));
     }
 
+    // The layer can't shorten the queue that DXVK and VKD3D-Proton have in front of it
+    void lowLatencyInDirectX()
+    {
+        Profiles p({7});
+        QVERIFY(!p.environment("global").contains("DXVK_CONFIG"));
+        p.set("global", "lowLatency", "on");
+        p.set("steam:1", "lowLatency", "off");
+        p.set("steam:2", "lowLatency", "ultra");
+        QCOMPARE(p.environment("global")["DXVK_CONFIG"], "dxgi.maxFrameLatency=1;d3d9.maxFrameLatency=1");
+        QCOMPARE(p.environment("global", true)["VKD3D_SWAPCHAIN_LATENCY_FRAMES"], "2");
+        QVERIFY(!p.environment("steam:1").contains("DXVK_CONFIG"));
+        QVERIFY(p.environment("steam:2").contains("DXVK_CONFIG"));
+        QCOMPARE(p.launchSettings("steam:1"), QStringList {"Low Latency Mode"});
+        QVERIFY(p.launchSettings("global").isEmpty()); // the session has it
+    }
+
+    void runCommandKeepsDxvkOptions()
+    {
+        const QString run = QCoreApplication::applicationDirPath() + "/nvapp-run";
+        const QString ours = "dxgi.maxFrameLatency=1;d3d9.maxFrameLatency=1";
+        Profiles p({7});
+        p.set("global", "lowLatency", "on");
+        p.set("steam:5", "lowLatency", "off");
+        p.writeFiles();
+        const auto config = [&](const QString &app, const QString &present) {
+            QProcess process;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("SteamAppId", app);
+            env.insert("DXVK_CONFIG", present);
+            process.setProcessEnvironment(env);
+            process.start(run, {"sh", "-c", "echo \"${DXVK_CONFIG-unset}\""});
+            process.waitForFinished();
+            return QString::fromUtf8(process.readAllStandardOutput()).trimmed();
+        };
+        QCOMPARE(config("1", ""), ours);
+        QCOMPARE(config("1", ours), ours);
+        QCOMPARE(config("1", "dxvk.hud = fps"), ours + ";dxvk.hud = fps");
+        QCOMPARE(config("1", ours + ";dxvk.hud = fps"), ours + ";dxvk.hud = fps");
+        QCOMPARE(config("5", ours), "unset");
+        QCOMPARE(config("5", ours + ";dxvk.hud = fps"), "dxvk.hud = fps");
+    }
+
     void smoothMotionNeedsNewCard()
     {
         Profiles old({7}), ada({Nvml::kArchAda});

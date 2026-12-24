@@ -93,7 +93,7 @@ Page {
                     ["~/.local/share/vulkan/implicit_layer.d/nvapp.*.json",
                      "Loads the layer into Vulkan and DirectX games. The variable DISABLE_NVAPP=1 turns it off for one start."],
                     ["~/.nv/nvidia-application-profiles-rc.d/60-nvapp", "Settings for native OpenGL games, read by the driver."],
-                    ["~/.config/environment.d/60-nvapp.conf", "DLSS and shader cache settings for all games. Read when you log in."],
+                    ["~/.config/environment.d/60-nvapp.conf", "Low latency, DLSS and shader cache settings for all games. Read when you log in."],
                     ["~/.config/nvapp", "Your choices."],
                 ]
                 Column {

@@ -149,7 +149,8 @@ Profiles::Profiles(const Computer &computer, QObject *parent) : QObject(parent),
     group("Driver Settings", {
         Entry("lowLatency", "Low Latency Mode",
               "Keeps frames from piling up before the graphics card, so the picture follows your "
-              "input sooner. Works in Vulkan and DirectX games.")
+              "input sooner. DirectX games also queue frames themselves. That only stops with nvapp-run, or "
+              "after the next login if you choose it for all games.")
             .choice({option("off", "Off", "The game decides how many frames it prepares."),
                      option("on", "On", "At most one frame waits for the graphics card."),
                      option("ultra", "Ultra",
@@ -157,7 +158,8 @@ Profiles::Profiles(const Computer &computer, QObject *parent) : QObject(parent),
                             "without Reflex support."),
                      option("boost", "Ultra + Boost",
                             "Like Ultra, and the card keeps high clocks when the processor is "
-                            "the limit. Uses more power.")}),
+                            "the limit. Uses more power.")})
+            .launch().session(),
         Entry("cudaFallback", "CUDA Memory Fallback",
               "CUDA programs get system memory when the graphics card is full, instead of an error. That is much "
               "slower, but they keep running. At most half of the system memory is used, and 2 GB stay free.")
@@ -257,7 +259,7 @@ Profiles::Profiles(const Computer &computer, QObject *parent) : QObject(parent),
     group("Image quality", {
         Entry("sharpening", "Image sharpening",
               "The driver sharpens the finished picture. Useful together with a lower render "
-              "resolution.")
+              "resolution. OpenGL games ignore it on Wayland.")
             .slider(0, 100, 1, "Off", "%")
             .launch(),
     });
@@ -308,7 +310,8 @@ Profiles::Profiles(const Computer &computer, QObject *parent) : QObject(parent),
                      option("100", "100 GB")})
             .session().globalOnly(),
         Entry("indicator", "Graphics API indicator",
-              "Shows graphics API, frame rate and V-Sync state in a corner of the game.")
+              "Shows graphics API, frame rate and V-Sync state in a corner of the game. OpenGL games ignore it "
+              "on Wayland.")
             .choice({option("app", "Off"), option("on", "On")})
             .launch(),
     });
@@ -526,6 +529,11 @@ Environment Profiles::environment(const QString &profile, bool sessionOnly) cons
             env[name] = v == "on" ? "1" : "0";
     };
 
+    // DXVK and VKD3D-Proton have a queue in front of Vulkan, where the layer can't reach it
+    if (get("lowLatency") != "off") {
+        env["DXVK_CONFIG"] = "dxgi.maxFrameLatency=1;d3d9.maxFrameLatency=1";
+        env["VKD3D_SWAPCHAIN_LATENCY_FRAMES"] = "2"; // counts the shown one, 1 costs a lot of frame rate
+    }
     const QString vsync = get("vsync");
     if (vsync != "app")
         env["__GL_SYNC_TO_VBLANK"] = vsync == "off" || vsync == "fast" ? "0" : "1";

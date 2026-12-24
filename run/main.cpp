@@ -12,6 +12,7 @@
 #include <fstream>
 #include <map>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -56,6 +57,27 @@ Changes readProfile(int argc, char **argv)
             changes[line.substr(0, eq)] = line.substr(eq + 1);
     }
     return changes;
+}
+
+// Options of the user for DXVK stay. They come last, so they count more than ours.
+void keepDxvkOptions(Changes &changes)
+{
+    const auto it = changes.find("DXVK_CONFIG");
+    const char *present = getenv("DXVK_CONFIG");
+    if (it == changes.end() || !present)
+        return;
+    std::string all = it->second.value_or("");
+    std::istringstream options(present);
+    for (std::string option; std::getline(options, option, ';');) {
+        // The session may have ours already
+        if (option.empty() || option == "dxgi.maxFrameLatency=1" || option == "d3d9.maxFrameLatency=1")
+            continue;
+        all += (all.empty() ? "" : ";") + option;
+    }
+    if (all.empty())
+        it->second = std::nullopt;
+    else
+        it->second = all;
 }
 
 std::string firstLine(const fs::path &path)
@@ -145,6 +167,7 @@ int main(int argc, char **argv)
         return 2;
     }
     Changes changes = readProfile(argc, argv), own;
+    keepDxvkOptions(changes);
     for (auto it = changes.begin(); it != changes.end();) {
         const auto next = std::next(it);
         if (it->first.rfind("NVAPP_", 0) == 0)

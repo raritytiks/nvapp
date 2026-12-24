@@ -36,17 +36,19 @@ nvapp is an independent project. It is not made, supported or approved by NVIDIA
 
 ## Does low latency mode work?
 
-Measured with the test program in this repository on an RTX 3090, with V-Sync at 60 Hz in a virtual KWin session.
-The time runs from the start of a frame until that frame is on the display. All modes kept the full 60 FPS.
+Measured on an RTX 3090 with V-Sync at 60 Hz, in a virtual KWin session. The time runs from the start of a frame, when
+a game reads your input, until that frame is on the display. All modes kept the full 60 FPS.
 
-| Mode | Latency |
-|---|---|
-| Off | 86 to 95 ms |
-| On | 33 ms |
-| Ultra | 17 ms |
+| | Off | On | Ultra |
+|---|---|---|---|
+| vkQuake 1.37 (Vulkan) | 50 ms | 33 ms | 17 ms |
+| DirectX 9, 11 and 12, small test programs with DXVK 3.2.1 and VKD3D-Proton | 50 ms | 33 ms | 33 ms |
 
-This is a best case: a light program that renders far faster than the display refreshes. Games gain less, and
-games that already limit their own frame queue may gain nothing.
+That is one or two frames less, so in milliseconds you gain less on a faster display. DirectX games need `nvapp-run`
+for it, see [Using it](#using-it).
+
+Without V-Sync there is less to gain. With the graphics card as the limit, the DirectX 11 program went from 44 to
+35 ms, and vkQuake stayed at 23 ms in every mode, because it limits its own queue. The frame rate stayed the same.
 
 ## Installation
 
@@ -79,13 +81,15 @@ To try it without installing, run `build/nvapp`. Applying the tuning at every st
 2. Choose settings under **Graphics**, for all games or for one.
 3. Start the game. The frame limit and switching between the low latency modes Off and On also reach a running game.
 
-Low latency mode, frame limit, V-Sync and anisotropic filtering need nothing else, also in Steam and Proton. Some
-other settings only reach a game through its environment. nvapp tells you when that is the case and gives you this
-launch option for Steam:
+Frame limit, V-Sync and anisotropic filtering need nothing else, also in Steam and Proton, and neither does low latency
+mode in Vulkan games. Some other settings, and low latency mode in DirectX games, only reach a game through its
+environment. nvapp tells you when that is the case and gives you this launch option for Steam:
 
 ```
 nvapp-run %command%
 ```
+
+Low latency mode, DLSS and shader cache settings for all games also work without it after your next login.
 
 If a game misbehaves, start it with `DISABLE_NVAPP=1 %command%` to rule nvapp out.
 
@@ -145,9 +149,13 @@ left alone. Restart the game to recreate its samplers after changing filtering.
 **Vulkan layer.** `libVkLayer_nvapp.so` is loaded into Vulkan games. DirectX games are covered too, because DXVK and
 VKD3D-Proton translate them to Vulkan. The layer limits frames, overrides V-Sync and filtering, and handles latency:
 
-- *On* lets a game start its next frame only when the previous one is on the display (`VK_KHR_present_wait`).
+- *On* lets a game start its next frame only when the previous one is on the display (`VK_KHR_present_wait`), or without
+  V-Sync when the graphics card has finished it.
 - *Ultra* also hands the pacing to the driver (`VK_NV_low_latency2`, the interface behind Reflex) and sets the markers
   it needs. If a game brings its own Reflex support, the layer only makes sure that it is on.
+- DXVK and VKD3D-Proton hold back up to three frames before they reach Vulkan, where no layer can see them. For DirectX
+  games `nvapp-run` therefore sets `DXVK_CONFIG` and `VKD3D_SWAPCHAIN_LATENCY_FRAMES` as well. Your own options in
+  `DXVK_CONFIG` stay.
 - *Transparency antialiasing* lets shaders that throw away pixels run for several samples of each pixel.
 
 **Digital vibrance.** Set through the display module of the driver, the way its own tools do it. The interface changes
@@ -168,7 +176,7 @@ against the limits the driver reports, and polkit asks for your password.
 | `~/.local/share/vulkan/implicit_layer.d/nvapp.*.json` | loads the layer |
 | `~/.local/share/nvapp/` | the layer, the CUDA fallback and `nvapp-run` |
 | `~/.nv/nvidia-application-profiles-rc.d/60-nvapp` | settings for OpenGL games |
-| `~/.config/environment.d/60-nvapp.conf` | DLSS and shader cache settings for all games |
+| `~/.config/environment.d/60-nvapp.conf` | low latency, DLSS and shader cache settings for all games |
 | `~/.config/nvapp/` | your choices |
 | `~/.config/autostart/nvapp-vibrance.desktop` | only with digital vibrance, sets it again at login |
 | `/etc/nvapp/tuning.conf` | only with "Apply at every start" |
@@ -180,8 +188,12 @@ belongs to the display and stays until you set it to 0.
 
 On one computer with a GeForce RTX 3090, driver 620.85.02 with the open kernel modules, and KDE Plasma 6.8 on Wayland:
 
-- Low latency modes, frame limit and V-Sync override, with the test program and `vkcube`. The Khronos validation layer
-  reported no errors.
+- Low latency modes, frame limit and V-Sync override, with the test program, `vkcube`, vkQuake, and small DirectX 9, 11
+  and 12 programs. The frame limit was exact in all of them. The Khronos validation layer reported no errors with the
+  test program.
+- The same in a 32-bit DirectX 9 program with the Wine of Proton Experimental.
+- Anisotropic filtering and mip LOD bias in vkQuake. In OpenGL: V-Sync and anisotropic filtering.
+- Image sharpening in vkQuake. OpenGL programs ignored it on Wayland, and the graphics API indicator too.
 - The background limit, with the test program on X11 and on Wayland and with every low latency mode.
 - Transparency antialiasing, with a test program that draws a fence with holes. Not in a game.
 - DSR and Image Scaling with gamescope 3.17.1 and the test program.
@@ -198,7 +210,7 @@ Not tested yet:
 - **Applying power limit, clocks, temperature target and fan speed.** Only the checks of the helper have been run.
 - Changing display settings from the app, except digital vibrance.
 - Choosing between several graphics cards.
-- The layer in real games, and in 32-bit games beyond loading it.
+- Commercial games. vkQuake is the only real game so far, and it ran on a virtual display.
 - The DLSS overrides in a game.
 - Any other graphics card, computers with several cards, laptops, X11, and desktops other than Plasma.
 - Games with anti-cheat software. The layer is loaded into the game, and it is unknown how such software reacts.
