@@ -1,5 +1,6 @@
 #include "../layer/config.h"
 #include "../layer/sampler.h"
+#include "../layer/session.h"
 #include "../layer/transparency.h"
 #include "displays.h"
 #include "driver.h"
@@ -8,10 +9,13 @@
 #include "profiles.h"
 #include "vibrance.h"
 
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QSignalSpy>
 #include <QStandardPaths>
 #include <QProcess>
 #include <QTemporaryDir>
@@ -31,6 +35,24 @@ class UnitTest : public QObject {
         return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
     }
 
+    // Paths start in the home folder, $HOME in the text stands for it
+    void put(const QString &path, QByteArray data = {}) const
+    {
+        data.replace("$HOME", m_home.path().toUtf8());
+        QFile f(m_home.path() + "/" + path);
+        QDir().mkpath(QFileInfo(f).path());
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QCOMPARE(f.write(data), data.size());
+    }
+    static QVariantMap game(const Games &games, const QString &id)
+    {
+        for (const QVariant &game : games.library()) {
+            if (game.toMap()["id"] == id)
+                return game.toMap();
+        }
+        return {};
+    }
+
 private slots:
     void initTestCase()
     {
@@ -41,7 +63,11 @@ private slots:
         qputenv("XDG_CACHE_HOME", (m_home.path() + "/.cache").toUtf8());
         QCOMPARE(QDir::homePath(), m_home.path());
     }
-    void init() { QDir(m_home.path() + "/.config").removeRecursively(); }
+    void init()
+    {
+        for (const char *folder : {"/.config", "/.local/share/faugus-launcher", "/.wine", "/Games"})
+            QDir(m_home.path() + folder).removeRecursively();
+    }
 
     // What is set in the app arrives in the layer
     void layerFollowsProfiles()
@@ -647,6 +673,173 @@ private slots:
         for (int i = 0; i < 100000; ++i)
             deep += "\"a\" {";
         parseVdf(deep);
+    }
+
+    void heroicGames()
+    {
+        put(".config/heroic/store_cache/legendary_library.json",
+            R"({"library":[{"app_name":"a1","title":"Epic Game","art_square":"address"}]})");
+        put(".config/heroic/legendaryConfig/legendary/installed.json",
+            R"({"a1":{"title":"old","executable":"Start.exe","install_path":"$HOME/Games/Epic","is_dlc":false},
+                "a2":{"title":"Addition","executable":"Add.exe","install_path":"","is_dlc":true}})");
+        put(".config/heroic/store/timestamp.json", R"({"a1":{"lastPlayed":"2026-01-02T03:04:05.678Z"}})");
+        put(".config/heroic/GamesConfig/a1.json", R"({"a1":{"wrapperOptions":[{"exe":"/usr/bin/nvapp-run","args":""}]}})");
+        // The hash of the address with the size that Heroic asks for
+        const QString cover = ".config/heroic/images-cache/"
+            + QCryptographicHash::hash("address?h=400&resize=1&w=300", QCryptographicHash::Sha256).toHex();
+        put(cover);
+        put("Games/Epic/Project/Binaries/Win64/Project-Win64-Shipping.exe");
+        put("Games/Epic/Engine/Binaries/Win64/Tool-Win64-Shipping.exe");
+
+        put(".config/heroic/store_cache/gog_library.json", R"({"games":[{"app_name":"7","title":"GOG Game"},
+            {"app_name":"8","title":"Removed","is_installed":true,"install":{"executable":"Removed.exe"}}]})");
+        put(".config/heroic/gog_store/installed.json",
+            R"({"installed":[{"appName":"7","executable":"","install_path":"$HOME/Games/Gog"}]})");
+        put("Games/Gog/goggame-7.info", R"({"playTasks":[{"path":"Setup.exe"},{"isPrimary":true,"path":"bin\\Gog.exe"}]})");
+        put(".config/heroic/store_cache/nile_library.json", R"({"library":[{"app_name":"n","title":"Amazon Game"}]})");
+        put(".config/heroic/nile_config/nile/installed.json", R"([{"id":"n","path":"$HOME/Games/Nile"}])");
+        put("Games/Nile/fuel.json", R"({"Main":{"Command":"Nile.exe"}})");
+        put(".config/heroic/sideload_apps/library.json", R"({"games":[
+            {"app_name":"s","title":"Own Game","is_installed":true,"install":{"executable":"/opt/own/game"}},
+            {"app_name":"t","title":"Bad","is_installed":true,"install":{"executable":"a\n[global]\nfps_limit=10"}}]})");
+
+        const Games games;
+        QCOMPARE(games.library().size(), 4);
+        const QVariantMap epic = game(games, "exe:Start.exe");
+        QCOMPARE(epic["name"].toString(), "Epic Game");
+        QCOMPARE(epic["launcher"].toString(), "Heroic");
+        QCOMPARE(epic["played"].toLongLong(), 1767323045);
+        QCOMPARE(epic["cover"].toString(), QUrl::fromLocalFile(m_home.path() + "/" + cover).toString());
+        QCOMPARE(games.library().first().toMap(), epic); // the last one that was played
+        QVERIFY(games.usesRunCommand("exe:Start.exe"));
+        QVERIFY(!games.usesRunCommand("exe:Gog.exe"));
+        QCOMPARE(games.otherPrograms(), (QMap<QString, QStringList> {{"exe:Start.exe", {"Project-Win64-Shipping.exe"}}}));
+        QCOMPARE(game(games, "exe:Gog.exe")["name"].toString(), "GOG Game");
+        QCOMPARE(game(games, "exe:Nile.exe")["name"].toString(), "Amazon Game");
+        QCOMPARE(game(games, "exe:game")["name"].toString(), "Own Game");
+    }
+
+    void faugusGames()
+    {
+        put(".local/share/faugus-launcher/covers/one.png");
+        put(".local/share/faugus-launcher/games.json", R"([
+            {"title":"One","path":"/data/One/One.exe","cover":"$HOME/.local/share/faugus-launcher/covers/one.png",
+             "launch_arguments":"A=1 nvapp-run","last_played":"2026-01-02T03:04:05.123456"},
+            {"title":"Two","path":"","epic_app":"e","last_played":"","cover":""},
+            {"title":"Broken","path":""}])");
+        put(".config/faugus-launcher/legendary/installed.json", R"({"e":{"executable":"Bin/Two.exe","install_path":"/data/Two"}})");
+        const Games games;
+        QCOMPARE(games.library().size(), 2);
+        const QVariantMap one = game(games, "exe:One.exe");
+        QCOMPARE(one["name"].toString(), "One");
+        QCOMPARE(one["launcher"].toString(), "Faugus Launcher");
+        QVERIFY(one["cover"].toString().endsWith("/covers/one.png"));
+        QCOMPARE(one["played"].toLongLong(),
+                 QDateTime(QDate(2026, 1, 2), QTime(3, 4, 5)).toSecsSinceEpoch()); // local time
+        QVERIFY(games.usesRunCommand("exe:One.exe"));
+        QCOMPARE(game(games, "exe:Two.exe")["name"].toString(), "Two");
+    }
+
+    void epicLauncherGames()
+    {
+        const auto item = [](const char *app, const char *main, const char *category, const char *incomplete) {
+            return QString(R"({"AppName":"%1","MainGameAppName":"%2","DisplayName":"Game %1","LaunchExecutable":"Bin/%1.exe",
+                               "InstallLocation":"D:\\Games\\%1","AppCategories":["public","%3"],"bIsIncompleteInstall":%4})")
+                .arg(app, main, category, incomplete).toUtf8();
+        };
+        // One in the usual prefix, one in a prefix of Proton
+        const QString manifests = "drive_c/ProgramData/Epic/EpicGamesLauncher/Data/Manifests/";
+        put(".wine/" + manifests + "1.item", item("a", "a", "games", "false"));
+        put(".wine/" + manifests + "2.item", item("addition", "a", "games", "false"));
+        put(".wine/" + manifests + "3.item", item("engine", "engine", "engines", "false"));
+        put(".wine/" + manifests + "4.item", item("half", "half", "games", "true"));
+        put(".wine/" + manifests + "5.item", "nonsense");
+        put("Games/epic/pfx/" + manifests + "1.item", item("b", "", "games", "false"));
+        put("Games/disk/Games/a/A/Binaries/Win64/A-Win64-Shipping.exe");
+        QDir(m_home.path()).mkpath(".wine/dosdevices");
+        QVERIFY(QFile::link(m_home.path() + "/Games/disk", m_home.path() + "/.wine/dosdevices/d:"));
+        const Games games;
+        QCOMPARE(games.library().size(), 2);
+        QCOMPARE(game(games, "exe:a.exe")["name"].toString(), "Game a");
+        QCOMPARE(game(games, "exe:b.exe")["launcher"].toString(), "Epic Games Launcher");
+        QCOMPARE(games.otherPrograms().value("exe:a.exe"), QStringList {"A-Win64-Shipping.exe"});
+    }
+
+    void xodusGames()
+    {
+        put(".config/xodus-nexus/launcher-state.json", R"({"games":[
+            {"title":"Ready","path":"/data/Ready","executable":"Bin\\Ready.exe","installState":"ready",
+             "launchTools":{"launchOptions":"nvapp-run %command%"}},
+            {"title":"Half","path":"/data/Half","executable":"Half.exe","installState":"incomplete"},
+            {"title":"Unknown","path":"/data/Unknown","installState":"imported"}]})");
+        const Games games;
+        QCOMPARE(games.library().size(), 1);
+        QCOMPARE(game(games, "exe:Ready.exe")["launcher"].toString(), "Xodus Nexus");
+        QVERIFY(games.usesRunCommand("exe:Ready.exe"));
+    }
+
+    void sameGameInTwoLaunchers()
+    {
+        put(".local/share/faugus-launcher/games.json", R"([{"title":"Game","path":"/data/game.EXE"}])");
+        put(".config/xodus-nexus/launcher-state.json",
+            R"({"games":[{"title":"Game","path":"/data","executable":"Game.exe","installState":"ready"},
+                         {"title":"Another","path":"/data","executable":"Game.exe","installState":"ready"}]})");
+        const Games games;
+        QCOMPARE(games.library().size(), 1);
+        const QVariantMap entry = games.library().first().toMap();
+        QCOMPARE(entry["name"].toString(), "Game / Another");
+        QCOMPARE(entry["launcher"].toString(), "Faugus Launcher / Xodus Nexus");
+    }
+
+    void otherPrograms()
+    {
+        Profiles p({7});
+        p.setOtherPrograms({{"exe:Start.exe", {"Game-Win64-Shipping.exe", "Own.exe"}}, {"exe:Unused.exe", {"Other.exe"}}});
+        p.set("global", "fpsLimit", 100);
+        p.set("exe:Start.exe", "fpsLimit", 60);
+        p.set("exe:Start.exe", "sharpening", 30);
+        p.set("exe:own.exe", "fpsLimit", 30);
+        QCOMPARE(read(p, "", "start.exe").fpsLimit, 60);
+        QCOMPARE(read(p, "", "game-win64-shipping.exe").fpsLimit, 60);
+        QCOMPARE(read(p, "", "own.exe").fpsLimit, 30); // has settings of its own
+        QCOMPARE(read(p, "", "other.exe").fpsLimit, 100);
+        p.writeFiles();
+        QVERIFY(file(".config/nvapp/env/exe-Game-Win64-Shipping.exe.env").contains("__GL_SHARPEN_VALUE=30\n"));
+        QVERIFY(p.driverProfiles().contains("Game-Win64-Shipping.exe"));
+        p.resetAll("exe:Start.exe");
+        QCOMPARE(read(p, "", "game-win64-shipping.exe").fpsLimit, 100);
+    }
+
+    void runningGames()
+    {
+        put(".config/xodus-nexus/launcher-state.json",
+            R"({"games":[{"title":"Game","path":"$HOME/Games/Game","executable":"Start.exe","installState":"ready"}]})");
+        put("Games/Game/Project/Binaries/WinGDK/Project-WinGDK-Shipping.exe");
+        Games games;
+        const auto running = [&](const char *process, quint32 steamAppId) {
+            SessionData data {};
+            data.magic = kSessionMagic;
+            data.pid = quint32(QCoreApplication::applicationPid());
+            data.steamAppId = steamAppId;
+            data.frames = 10;
+            std::fill(std::begin(data.frameTimeUs), std::end(data.frameTimeUs), 10000);
+            timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            data.lastPresentNs = quint64(now.tv_sec) * 1000000000ull + quint64(now.tv_nsec);
+            strncpy(data.process, process, sizeof(data.process) - 1);
+            put(".cache/nvapp/sessions/1", QByteArray(reinterpret_cast<const char *>(&data), sizeof(data)));
+            QSignalSpy spy(&games, &Games::runningChanged);
+            spy.wait(2000);
+            return games.running().value(0).toMap();
+        };
+        QCOMPARE(running("start.exe", 0)["id"].toString(), "exe:Start.exe");
+        // Proton sets an app id for games from other stores
+        const QVariantMap drawn = running("project-wingdk-shipping.exe", 1234);
+        QCOMPARE(drawn["id"].toString(), "exe:Start.exe");
+        QCOMPARE(drawn["name"].toString(), "Game");
+        QCOMPARE(running("unknown", 1234)["id"].toString(), "steam:1234");
+        QCOMPARE(running("unknown", 0)["id"].toString(), "exe:unknown");
+        QDir(m_home.path() + "/.cache").removeRecursively();
     }
 
     void displays()

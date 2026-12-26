@@ -60,6 +60,9 @@ public:
     // The display that games start on, a connector such as DP-1
     void setMainDisplay(const QString &connector);
 
+    // Programs that get the settings of a profile as well, by profile
+    void setOtherPrograms(const QMap<QString, QStringList> &others);
+
     // For the files, and for tests
     Environment environment(const QString &profile, bool sessionOnly = false) const;
     QByteArray layerConfig() const;
@@ -75,6 +78,7 @@ private:
     void load();
     void save();
     void touch();
+    QMap<QString, QString> targets() const;
     void setError(const QString &error);
     QVariant defaultValue(const QString &key) const;
     bool installLayer();
@@ -82,6 +86,7 @@ private:
 
     const Computer m_computer;
     QString m_mainDisplay;
+    QMap<QString, QStringList> m_others;
     QJsonObject m_windows;
     QVariantList m_groups;
     QMap<QString, QVariantMap> m_settings; // by key
