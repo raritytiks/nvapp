@@ -1,5 +1,10 @@
 # Changes
 
+## Unreleased
+
+- Finds the games of Heroic, Faugus Launcher, the Epic Games Launcher in Wine, and Xodus Nexus
+- Settings of an Unreal Engine game also reach the program that draws it, if another one starts it
+
 ## 0.1.0
 
 The first release. nvapp has only been tested on a GeForce RTX 3090 with driver 620.85.02 and KDE Plasma on Wayland, see [what has been tested](README.md#what-has-been-tested).
