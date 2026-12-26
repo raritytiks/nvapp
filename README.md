@@ -109,6 +109,26 @@ nvapp-run %command%
 
 Low latency mode, DLSS and shader cache settings for all games also work without it after your next login.
 
+### Games from other launchers
+
+Besides Steam, nvapp finds the installed games of these launchers when it starts:
+
+| Launcher | Where `nvapp-run` goes |
+|---|---|
+| [Heroic](https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher) (Epic, GOG, Amazon, ZOOM, itch.io and added games) | wrapper command, in the settings of the game |
+| [Faugus Launcher](https://github.com/Faugus/faugus-launcher) | launch arguments of the game |
+| Epic Games Launcher in Wine or Proton | before the launcher itself, its games then get the values for all games |
+| [Xodus Nexus](https://github.com/domsvoboda/xodus-nexus) (Xbox games with [Xodus](https://github.com/xodus-gaming/xodus)) | launch options of the game |
+
+Steam games are recognized by their app id, these games by the name of their program. Games whose programs have the same
+name share their settings. If an Unreal Engine game is started by one program and drawn by another, the settings
+reach both.
+
+The Epic Games Launcher is found in `~/.wine`, in the prefixes of Faugus, Heroic, Bottles and Steam, and in folders
+directly in `~/Games`. Launchers installed as a Flatpak are not searched, they don't load the layer from your home folder.
+Add anything that is missing with **Add a program**, for example Steam games installed by Heroic, or Linux games that are
+started by a script.
+
 If a game misbehaves, start it with `DISABLE_NVAPP=1 %command%` to rule nvapp out.
 
 ### Graphics profiles
@@ -220,6 +240,8 @@ On one computer with a GeForce RTX 3090, driver 620.85.02 with the open kernel m
 - Reading and setting digital vibrance with driver 620.85.02.
 - Reading all values of the graphics card, the Steam library and the displays.
 - The settings logic and all generated files, by unit tests.
+- Finding the games of Heroic and Faugus Launcher, with the files of real installations. Of the Epic Games Launcher and
+  Xodus Nexus, only with files made for the test.
 - Installing the packages and starting the app on Debian 13, Ubuntu 26.04, Fedora 44 and 45 and Arch Linux, in containers
   without an NVIDIA card. With one, only the Arch package was started.
 - On Debian 13, for every change: building the package and the unit tests.
@@ -231,6 +253,7 @@ Not tested yet:
 - **Applying power limit, clocks, temperature target and fan speed.** Only the checks of the helper have been run.
 - Changing display settings from the app, except digital vibrance.
 - Choosing between several graphics cards.
+- Playing a game from another launcher than Steam with settings from nvapp.
 - Commercial games. vkQuake is the only real game so far, and it ran on a virtual display.
 - The DLSS overrides in a game.
 - Any other graphics card, computers with several cards, laptops, X11, and desktops other than Plasma.
