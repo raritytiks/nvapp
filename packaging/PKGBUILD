@@ -1,6 +1,6 @@
 # Builds the package from this source folder:  cd packaging && makepkg -si
 pkgname=nvapp
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Settings for NVIDIA graphics cards: low latency, frame rate, displays and tuning"
 arch=(x86_64)
