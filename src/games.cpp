@@ -1,6 +1,7 @@
 #include "games.h"
 
 #include "../layer/session.h"
+#include "launchers.h"
 #include "paths.h"
 
 #include <QDateTime>
@@ -144,59 +145,122 @@ void Games::refresh()
     m_library.clear();
     m_names.clear();
     m_launch.clear();
+    m_programs.clear();
+    m_others.clear();
 
-    const QString root = steamRoot();
-    if (!root.isEmpty()) {
-        const QString cache = root + "/appcache/librarycache";
-        const QVariantMap folders =
-            readVdf(root + "/steamapps/libraryfolders.vdf")["libraryfolders"].toMap();
-        QSet<QString> paths {root};
-        for (const QVariant &folder : folders) {
-            const QString path = folder.toMap()["path"].toString();
-            if (!path.isEmpty())
-                paths << QDir(path).canonicalPath();
-        }
-        for (const QString &path : std::as_const(paths)) {
-            const QDir apps(path + "/steamapps");
-            for (const QString &file : apps.entryList({"appmanifest_*.acf"}, QDir::Files)) {
-                const QVariantMap app = readVdf(apps.filePath(file))["appstate"].toMap();
-                const QString id = app["appid"].toString();
-                const QString name = app["name"].toString();
-                if (id.isEmpty() || name.isEmpty() || isTool(id, name) || m_names.contains(id))
-                    continue;
-                m_names[id] = name;
-                m_library << QVariantMap {
-                    {"id", "steam:" + id},
-                    {"name", name},
-                    {"played", app["lastplayed"].toLongLong()},
-                    {"cover", picture(cache, id, {"library_600x900.jpg", "library_capsule.jpg",
-                                                  "library_600x900_2x.jpg"})},
-                    {"hero", picture(cache, id, {"library_hero.jpg", "library_header.jpg",
-                                                 "header.jpg"})},
-                };
-            }
-        }
-        std::sort(m_library.begin(), m_library.end(), [](const QVariant &a, const QVariant &b) {
-            const auto x = a.toMap(), y = b.toMap();
-            const qint64 px = x["played"].toLongLong(), py = y["played"].toLongLong();
-            return px != py ? px > py
-                            : x["name"].toString().localeAwareCompare(y["name"].toString()) < 0;
-        });
+    const QString steam = steamRoot();
+    if (!steam.isEmpty())
+        readSteam(steam);
+    readLaunchers(steam);
+    std::sort(m_library.begin(), m_library.end(), [](const QVariant &a, const QVariant &b) {
+        const auto x = a.toMap(), y = b.toMap();
+        const qint64 px = x["played"].toLongLong(), py = y["played"].toLongLong();
+        return px != py ? px > py
+                        : x["name"].toString().localeAwareCompare(y["name"].toString()) < 0;
+    });
+    emit libraryChanged();
+}
 
-        // Launch options are saved for each user of this computer
-        const QDir users(root + "/userdata");
-        for (const QString &user : users.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-            const QVariantMap steam = readVdf(users.filePath(user) + "/config/localconfig.vdf")
-                                          ["userlocalconfigstore"].toMap()["software"].toMap()
-                                          ["valve"].toMap()["steam"].toMap()["apps"].toMap();
-            for (auto it = steam.begin(); it != steam.end(); ++it) {
-                const QString options = it->toMap()["launchoptions"].toString();
-                if (!options.isEmpty())
-                    m_launch[it.key()] += " " + options;
-            }
+void Games::readSteam(const QString &root)
+{
+    const QString cache = root + "/appcache/librarycache";
+    const QVariantMap folders =
+        readVdf(root + "/steamapps/libraryfolders.vdf")["libraryfolders"].toMap();
+    QSet<QString> paths {root};
+    for (const QVariant &folder : folders) {
+        const QString path = folder.toMap()["path"].toString();
+        if (!path.isEmpty())
+            paths << QDir(path).canonicalPath();
+    }
+    for (const QString &path : std::as_const(paths)) {
+        const QDir apps(path + "/steamapps");
+        for (const QString &file : apps.entryList({"appmanifest_*.acf"}, QDir::Files)) {
+            const QVariantMap app = readVdf(apps.filePath(file))["appstate"].toMap();
+            const QString id = app["appid"].toString();
+            const QString name = app["name"].toString();
+            const QString profile = "steam:" + id;
+            if (id.isEmpty() || name.isEmpty() || isTool(id, name) || m_names.contains(profile))
+                continue;
+            m_names[profile] = name;
+            m_library << QVariantMap {
+                {"id", profile},
+                {"name", name},
+                {"launcher", "Steam"},
+                {"played", app["lastplayed"].toLongLong()},
+                {"cover", picture(cache, id, {"library_600x900.jpg", "library_capsule.jpg",
+                                              "library_600x900_2x.jpg"})},
+                {"hero", picture(cache, id, {"library_hero.jpg", "library_header.jpg",
+                                             "header.jpg"})},
+            };
         }
     }
-    emit libraryChanged();
+
+    // Launch options are saved for each user of this computer
+    const QDir users(root + "/userdata");
+    for (const QString &user : users.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        const QVariantMap steam = readVdf(users.filePath(user) + "/config/localconfig.vdf")
+                                      ["userlocalconfigstore"].toMap()["software"].toMap()
+                                      ["valve"].toMap()["steam"].toMap()["apps"].toMap();
+        for (auto it = steam.begin(); it != steam.end(); ++it) {
+            const QString options = it->toMap()["launchoptions"].toString();
+            if (!options.isEmpty())
+                m_launch["steam:" + it.key()] += " " + options;
+        }
+    }
+}
+
+// These games are recognized by their program. Two that have the same one, such
+// as a game in two launchers, share a profile and an entry in the library.
+void Games::readLaunchers(const QString &steam)
+{
+    QMap<QString, QVariantMap> entries;
+    for (const LauncherGame &game : launcherGames(steam)) {
+        const QString program = game.program.toLower();
+        const QString profile = m_programs.value(program, "exe:" + game.program);
+        m_programs[program] = profile;
+        for (const QString &other : game.others) {
+            if (!m_others[profile].contains(other))
+                m_others[profile] << other;
+        }
+        if (game.runCommand)
+            m_launch[profile] = "nvapp-run";
+
+        QVariantMap &entry = entries[profile];
+        const auto join = [&](const char *key, const QString &text) {
+            QStringList all = entry[key].toString().split(" / ", Qt::SkipEmptyParts);
+            if (!all.contains(text))
+                all << text;
+            entry[key] = all.join(" / ");
+        };
+        entry["id"] = profile;
+        join("name", game.name);
+        join("launcher", game.launcher);
+        entry["played"] = std::max(entry["played"].toLongLong(), game.played);
+        for (const auto &[key, file] : {std::pair("cover", game.cover), std::pair("hero", game.hero)}) {
+            if (entry[key].toString().isEmpty())
+                entry[key] = file.isEmpty() ? QString() : QUrl::fromLocalFile(file).toString();
+        }
+    }
+    for (const QVariantMap &entry : std::as_const(entries)) {
+        m_names[entry["id"].toString()] = entry["name"].toString();
+        m_library << entry;
+    }
+    // A program that is started itself counts more than one that belongs to another
+    for (auto it = m_others.begin(); it != m_others.end(); ++it) {
+        for (const QString &other : *it) {
+            if (!m_programs.contains(other.toLower()))
+                m_programs[other.toLower()] = it.key();
+        }
+    }
+}
+
+// Proton also sets a Steam app id for games from other stores
+QString Games::profileOf(const QString &steamAppId, const QString &process) const
+{
+    const QString steam = "steam:" + steamAppId;
+    if (!steamAppId.isEmpty() && m_names.contains(steam))
+        return steam;
+    return m_programs.value(process.toLower(), steamAppId.isEmpty() ? "exe:" + process : steam);
 }
 
 // Surface only recognized switches. Never display or execute the raw Steam command.
@@ -204,7 +268,7 @@ QStringList Games::launchOverrides(const QString &profile) const
 {
     if (!profile.startsWith("steam:"))
         return {};
-    const QString options = m_launch.value(profile.mid(6));
+    const QString options = m_launch.value(profile);
     QStringList result;
     static const QRegularExpression noSync(R"(\b(?:dxgi\.syncInterval|d3d9\.presentInterval)\s*=\s*0\b)");
     static const QRegularExpression cap(R"((?:^|\s)-setfps\s+(\d+)\b)");
@@ -219,7 +283,7 @@ QStringList Games::launchOverrides(const QString &profile) const
 
 bool Games::usesRunCommand(const QString &profile) const
 {
-    return m_launch.value(profile.section(':', 1)).contains("nvapp-run");
+    return m_launch.value(profile).contains("nvapp-run");
 }
 
 void Games::readSessions()
@@ -275,10 +339,11 @@ void Games::readSessions()
         data.process[sizeof(data.process) - 1] = 0;
         const QString process = QString::fromUtf8(data.process);
         const QString appId = data.steamAppId ? QString::number(data.steamAppId) : QString();
+        const QString profile = profileOf(appId, process);
         running << QVariantMap {
-            {"id", appId.isEmpty() ? "exe:" + process : "steam:" + appId},
+            {"id", profile},
             {"pid", data.pid},
-            {"name", m_names.value(appId, process)},
+            {"name", m_names.value(profile, process)},
             {"fps", frames * 1000000.0 / double(second)},
             {"lowFps", 1000000.0 / slow},
             {"mode", data.mode},

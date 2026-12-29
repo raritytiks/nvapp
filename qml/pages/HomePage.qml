@@ -153,7 +153,7 @@ Page {
     Label {
         visible: !Games.library.length
         width: parent.width
-        text: "No Steam library was found. Add programs under Graphics."
+        text: "No games were found. Add programs under Graphics."
         color: Theme.text2
     }
 }

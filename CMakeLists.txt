@@ -69,8 +69,8 @@ qt_add_qml_module(nvapp-ui
   QML_FILES ${QML_FILES}
   SOURCES
     src/backend.cpp src/backend.h src/displays.cpp src/displays.h src/driver.cpp src/driver.h
-    src/games.cpp src/games.h src/gpu.cpp src/gpu.h src/items.cpp src/items.h src/nvml.cpp src/nvml.h
-    src/paths.cpp src/paths.h src/profiles.cpp src/profiles.h src/vibrance.cpp src/vibrance.h
+    src/games.cpp src/games.h src/gpu.cpp src/gpu.h src/items.cpp src/items.h src/launchers.cpp src/launchers.h
+    src/nvml.cpp src/nvml.h src/paths.cpp src/paths.h src/profiles.cpp src/profiles.h src/vibrance.cpp src/vibrance.h
   NO_LINT
   NO_CACHEGEN # that code only runs with the version of Qt it was built with
 )

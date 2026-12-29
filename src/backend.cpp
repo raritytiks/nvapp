@@ -33,7 +33,11 @@ void registerBackend(QQmlApplicationEngine &engine)
     QObject::connect(displays, &Displays::changed, profiles,
                      [=] { profiles->setMainDisplay(displays->mainDisplay()); });
     qmlRegisterSingletonInstance(uri, 1, 0, "Profiles", profiles);
-    qmlRegisterSingletonInstance(uri, 1, 0, "Games", new Games(&engine));
+    auto *games = new Games(&engine);
+    const auto shareOthers = [=] { profiles->setOtherPrograms(games->otherPrograms()); };
+    QObject::connect(games, &Games::libraryChanged, profiles, shareOthers);
+    shareOthers();
+    qmlRegisterSingletonInstance(uri, 1, 0, "Games", games);
     qmlRegisterSingletonInstance(uri, 1, 0, "Displays", displays);
     qmlRegisterSingletonInstance(uri, 1, 0, "Driver", new Driver(gpu->driverVersion(), &engine));
     engine.addImageProvider("icon", new IconProvider);

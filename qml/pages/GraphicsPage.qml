@@ -8,7 +8,8 @@ Item {
     property string profile: "global"
     readonly property bool global: profile === "global"
     readonly property var entries: {
-        const added = Profiles.programs.map(p => ({ id: p.id, name: p.name, cover: "", hero: "" }))
+        const added = Profiles.programs.filter(p => !Games.library.some(g => g.id === p.id))
+                                       .map(p => ({ id: p.id, name: p.name, cover: "", hero: "" }))
         return Games.library.concat(added)
     }
     readonly property var entry: entries.find(e => e.id === profile)
@@ -158,8 +159,9 @@ Item {
                 Label {
                     width: parent.width
                     text: page.global ? "Defaults for games and programs"
-                          : page.steam.length ? "Steam   ·   " + page.steam.join("   ·   ")
-                          : page.changes ? "Bold values override global settings." : "Using global settings"
+                          : [page.entry?.launcher, ...(page.steam.length ? page.steam
+                             : [page.changes ? "Bold values override global settings." : "Using global settings"])]
+                            .filter(Boolean).join("   ·   ")
                     color: Theme.text2
                     font.pixelSize: Theme.small
                 }
@@ -282,6 +284,17 @@ Item {
             warning: true
             readonly property bool program: page.profile.startsWith("exe:")
             readonly property string command: program ? Profiles.runCommand.replace(" %command%", "") : Profiles.runCommand
+            // Where the launchers of this game take the command
+            readonly property var hints: {
+                const places = {
+                    "Heroic": "In Heroic, add it as a wrapper command in the settings of the game.",
+                    "Faugus Launcher": "In Faugus Launcher, add it to the launch arguments of the game.",
+                    "Epic Games Launcher": "Epic starts its games itself: put it before Epic Games Launcher. "
+                                           + "The games then follow the global value.",
+                    "Xodus Nexus": "In Xodus Nexus, add it to the launch options of the game."
+                }
+                return (page.entry?.launcher ?? "").split(" / ").map(l => places[l]).filter(Boolean)
+            }
             readonly property bool fxaaOnly: page.launch.length === 1 && page.launch[0] === "Antialiasing - FXAA"
             readonly property bool latencyOnly: page.launch.length === 1 && page.launch[0] === "Low Latency Mode"
             title: fxaaOnly ? "FXAA applies to native OpenGL only"
@@ -289,7 +302,7 @@ Item {
             text: (fxaaOnly ? "Vulkan and DXVK games can ignore this. For OpenGL, use nvapp-run."
                             : latencyOnly ? "Vulkan games have Low Latency Mode without it. DirectX games also need nvapp-run."
                             : page.launch.join(", ") + (page.launch.length > 1 ? " need " : " needs ") + "nvapp-run.")
-                  + (program ? " Place it before the executable." : " In Steam, wrap %command% and keep your other options.")
+                  + (hints.length ? " " + hints.join(" ") : program ? " Place it before the executable." : " In Steam, wrap %command% and keep your other options.")
                   + "\n" + command
             action: copied.running ? "Copied" : "Copy"
             onTriggered: { clipboard.text = command; clipboard.selectAll(); clipboard.copy(); copied.restart() }

@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QSet>
 #include <QUrl>
 
 #include <cmath>
@@ -443,6 +444,39 @@ void Profiles::setMainDisplay(const QString &connector)
         m_writer.start();
 }
 
+void Profiles::setOtherPrograms(const QMap<QString, QStringList> &others)
+{
+    if (others == m_others)
+        return;
+    m_others = others;
+    if (m_enabled)
+        m_writer.start();
+}
+
+// What the files have to name, and the profile each of them follows. A program
+// with settings of its own keeps them.
+QMap<QString, QString> Profiles::targets() const
+{
+    QMap<QString, QString> targets;
+    QSet<QString> own; // the layer ignores upper and lower case
+    for (auto it = m_values.begin(); it != m_values.end(); ++it) {
+        if (it.key() == kGlobal || it->isEmpty())
+            continue;
+        targets[it.key()] = it.key();
+        own << it.key().toLower();
+    }
+    for (auto it = m_others.begin(); it != m_others.end(); ++it) {
+        if (!targets.contains(it.key()))
+            continue;
+        for (const QString &program : *it) {
+            const QString id = "exe:" + program;
+            if (!own.contains(id.toLower()))
+                targets[id] = it.key();
+        }
+    }
+    return targets;
+}
+
 QStringList Profiles::launchSettings(const QString &profile) const
 {
     QStringList titles;
@@ -614,18 +648,17 @@ QByteArray Profiles::layerConfig() const
         {"textureQuality", "texture_quality"}, {"trilinear", "trilinear_optimization"},
         {"transparencyAA", "transparency_aa"}, {"backgroundFps", "background_fps"}};
     QByteArray out = "# Written by nvapp\n";
-    const auto section = [&](const QString &profile) {
-        out += "\n[" + profile.toUtf8() + "]\n";
-        for (const auto &[key, name, writeDefault] : keys) {
+    const auto section = [&](const QString &name, const QString &profile) {
+        out += "\n[" + name.toUtf8() + "]\n";
+        for (const auto &[key, field, writeDefault] : keys) {
             if (isOwn(profile, key) || (profile == kGlobal && writeDefault))
-                out += QByteArray(name) + "=" + value(profile, key).toString().toUtf8() + "\n";
+                out += QByteArray(field) + "=" + value(profile, key).toString().toUtf8() + "\n";
         }
     };
-    section(kGlobal);
-    for (auto it = m_values.begin(); it != m_values.end(); ++it) {
-        if (it.key() != kGlobal && !it->isEmpty())
-            section(it.key());
-    }
+    section(kGlobal, kGlobal);
+    const QMap<QString, QString> programs = targets();
+    for (auto it = programs.begin(); it != programs.end(); ++it)
+        section(it.key(), it.value());
     return out;
 }
 
@@ -677,12 +710,13 @@ QByteArray Profiles::driverProfiles() const
                                   {"profile", QJsonObject {{"name", "nvapp-" + name},
                                                            {"settings", list}}}};
     };
-    for (auto it = m_values.begin(); it != m_values.end(); ++it) {
+    const QMap<QString, QString> programs = targets();
+    for (auto it = programs.begin(); it != programs.end(); ++it) {
         if (!it.key().startsWith("exe:"))
             continue;
         const QString exe = it.key().mid(4);
         for (const char *feature : {"procname", "cmdline"}) {
-            rule({QJsonObject {{"feature", feature}, {"matches", exe}}}, settings(it.key()),
+            rule({QJsonObject {{"feature", feature}, {"matches", exe}}}, settings(it.value()),
                  exe + "-" + feature);
         }
     }
@@ -711,10 +745,9 @@ void Profiles::writeFiles()
 
     QDir(paths::config() + "/env").removeRecursively();
     write(environmentFile(kGlobal), lines(environment(kGlobal)), &error);
-    for (auto it = m_values.begin(); it != m_values.end(); ++it) {
-        if (it.key() == kGlobal || it->isEmpty())
-            continue;
-        const Environment own = environment(it.key());
+    const QMap<QString, QString> programs = targets();
+    for (auto it = programs.begin(); it != programs.end(); ++it) {
+        const Environment own = environment(it.value());
         QByteArray out = lines(own);
         // Variables of the session that this game should not get
         for (auto g = session.begin(); g != session.end(); ++g) {
