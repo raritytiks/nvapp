@@ -1,9 +1,13 @@
 # Changes
 
-## Unreleased
+## 0.2.0
 
 - Finds the games of Heroic, Faugus Launcher, the Epic Games Launcher in Wine, and Xodus Nexus
 - Settings of an Unreal Engine game also reach the program that draws it, if another one starts it
+
+Both were contributed by [Demir Yerli (@mrquantumoff)](https://github.com/mrquantumoff) in [#7](https://github.com/raritytiks/nvapp/pull/7).
+
+The Epic Games Launcher and Xodus Nexus have only been tested with files made for the test. Playing a game from one of these launchers with settings from nvapp is not tested yet.
 
 ## 0.1.0
 
